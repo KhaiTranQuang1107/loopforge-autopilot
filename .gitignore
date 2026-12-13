@@ -1,0 +1,21 @@
+# Runtime data & SQLite databases (contains session tokens/settings - NEVER commit)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Python bytecode & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+
+# Logs & OS files
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db

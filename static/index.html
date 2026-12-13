@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LoopForge Autopilot — Điều Phối AI Tự Hành A → Z</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">LF</div>
+      <div>
+        <div class="brand-title">LoopForge Autopilot</div>
+        <div class="brand-sub">Giao 1 đề bài dự án → AI tự chia Task DAG, tự code, tự test cứng, tự nghiệm thu A → Z</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div id="connPill" class="conn-pill warn">
+        <span class="conn-dot"></span>
+        <span id="connText">Đang kiểm tra LoopForge...</span>
+      </div>
+      <button class="btn btn-sm" id="btnOpenAuth">Kết nối LoopForge</button>
+      <a class="btn btn-sm" id="linkLoopForge" href="http://localhost:8090" target="_blank" rel="noopener">
+        Mở LoopForge (:8090) ↗
+      </a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <button class="btn btn-primary w-full" id="btnNewEpic">+ Giao Đề Bài Dự Án Mới</button>
+      </div>
+      <div class="sidebar-section-label">Danh sách Dự Án Tự Hành (Epics)</div>
+      <div id="epicList" class="epic-list"></div>
+    </aside>
+
+    <main class="main-pane" id="mainPane">
+      <!-- Empty state or selected Epic renders here -->
+    </main>
+  </div>
+
+  <!-- Auth Modal -->
+  <div class="modal-backdrop" id="authModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Kết nối tài khoản LoopForge</h2>
+        <button class="btn btn-sm" id="btnCloseAuth">✕</button>
+      </div>
+      <div class="form-group">
+        <label>Địa chỉ LoopForge Server</label>
+        <input type="text" id="authBaseUrl" value="http://127.0.0.1:8090" />
+        <div class="form-hint">Mặc định LoopForge chạy tại cổng 8090 trên máy của bạn.</div>
+      </div>
+      <div class="mode-switch">
+        <button type="button" class="btn btn-sm btn-primary" id="tabModePwd">Đăng nhập Tài khoản / Mật khẩu</button>
+        <button type="button" class="btn btn-sm" id="tabModeToken">Dùng Access Key (afp_...)</button>
+      </div>
+
+      <div id="boxAuthPwd">
+        <div class="form-group">
+          <label>Tên đăng nhập hoặc Email LoopForge</label>
+          <input type="text" id="authLogin" placeholder="VD: admin hoặc email@example.com" />
+        </div>
+        <div class="form-group">
+          <label>Mật khẩu</label>
+          <input type="password" id="authPassword" placeholder="Nhập mật khẩu đăng nhập LoopForge" />
+        </div>
+      </div>
+
+      <div id="boxAuthToken" class="hidden">
+        <div class="form-group">
+          <label>Personal Access Key (`afp_...`)</label>
+          <input type="password" id="authToken" placeholder="afp_xxxxxxxxxxxxxxxxxxxx" />
+          <div class="form-hint">Tạo trong LoopForge: Settings → Access keys → Create access key.</div>
+        </div>
+      </div>
+
+      <div id="authError" class="alert-banner hidden"></div>
+
+      <div class="modal-footer">
+        <button class="btn" id="btnCancelAuth">Hủy</button>
+        <button class="btn btn-primary" id="btnSaveAuth">Lưu & Kiểm tra kết nối</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Epic Modal -->
+  <div class="modal-backdrop" id="epicModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Giao Đề Bài Dự Án Tự Hành A → Z</h2>
+        <button class="btn btn-sm" id="btnCloseEpic">✕</button>
+      </div>
+
+      <div class="form-row-2">
+        <div class="form-group">
+          <label>Dự án trên LoopForge *</label>
+          <select id="epicProjectSelect"></select>
+        </div>
+        <div class="form-group">
+          <label>Repository mã nguồn *</label>
+          <select id="epicRepoSelect"></select>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Tên ngắn của đợt phát triển (Tùy chọn)</label>
+        <input type="text" id="epicTitle" placeholder="Để trống nếu muốn AI tự đặt tên theo đề bài" />
+      </div>
+
+      <div class="form-group">
+        <label>Đề bài tổng của bạn (AI sẽ tự khảo sát code thật & chia thành chuỗi Task) *</label>
+        <textarea class="form-textarea" id="epicGoalPrompt" placeholder="Ví dụ: Hãy khảo sát toàn bộ firmware PLC STM32 hiện tại, bổ sung nhóm lệnh phát xung về gốc ZRN/DZRN (FNC 156), hỗ trợ đọc trạng thái M10..M40 qua cổng lập trình FX cho màn hình HMI, viết đầy đủ unit test kiểm chứng và cập nhật tài liệu sơ đồ thanh ghi."></textarea>
+      </div>
+
+      <div class="form-row-2">
+        <div class="form-group">
+          <label>Nhánh tích hợp (Target Branch)</label>
+          <input type="text" id="epicBranch" value="main" />
+        </div>
+        <div class="form-group">
+          <label>Engine phân rã & Hỏi đáp</label>
+          <select id="epicEngine">
+            <option value="auto">Tự động (Claude Code → Antigravity CLI)</option>
+            <option value="claude">Claude Code CLI</option>
+            <option value="agy">Antigravity CLI (agy)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Lệnh kiểm chứng cứng tùy chọn (Hard Verification Command)</label>
+        <input type="text" id="epicVerifyCmd" placeholder="Để trống để tự động nhận diện CMake/CTest, Go, Node, Pytest..." />
+        <div class="form-hint">Task chỉ được phép qua vòng khi lệnh build/test này trả về mã thoát 0 (exit code 0).</div>
+      </div>
+
+      <div id="epicCreateError" class="alert-banner hidden"></div>
+
+      <div class="modal-footer">
+        <button class="btn" id="btnCancelEpic">Hủy</button>
+        <button class="btn btn-primary" id="btnSubmitEpic">🚀 Khởi Chạy Tự Hành A → Z</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
