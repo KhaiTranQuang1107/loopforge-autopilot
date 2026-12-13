@@ -411,6 +411,100 @@ class AutopilotEndToEndTest(unittest.TestCase):
         self.assertEqual(d["tasks"][0]["status"], "failed")
         self.assertEqual(d["tasks"][1]["status"], "pending")
 
+    def test_v11_zero_upload_ref_paths_and_auto_gdrive_delivery(self) -> None:
+        from skills_manager import inspect_reference_paths
+
+        # Create a local reference folder with a technical datasheet excerpt (zero-upload)
+        ref_dir = Path(self.tmpdir.name) / "local_datasheets"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        (ref_dir / "fx3u_register_spec.md").write_text(
+            "Thanh ghi D8140 lưu tọa độ xung Y0 32-bit, reset về 0 khi hoàn thành ZRN.",
+            encoding="utf-8",
+        )
+        drive_sync_dir = Path(self.tmpdir.name) / "mock_google_drive"
+
+        inspected = inspect_reference_paths(str(ref_dir))
+        self.assertTrue(inspected["allValid"])
+        self.assertEqual(inspected["items"][0]["fileCount"], 1)
+
+        seen_prompts: List[str] = []
+
+        def fake_llm(prompt: str, cwd: Path | None, engine: str) -> str:
+            seen_prompts.append(prompt)
+            if "tasks" in prompt and "epic_title" in prompt:
+                return json.dumps(
+                    {
+                        "epic_title": "Test Reference Docs & Auto Drive Upload",
+                        "architecture_summary": "Đã đọc fx3u_register_spec.md từ đĩa cứng.",
+                        "default_verify_command": "true",
+                        "tasks": [
+                            {
+                                "seq_num": 1,
+                                "title": "Cập nhật xử lý D8140 theo tài liệu máy",
+                                "depends_on": [],
+                                "specification": "Xử lý D8140",
+                                "acceptance_criteria": "Pass",
+                                "verify_command": "",
+                            }
+                        ],
+                    }
+                )
+            return "## Báo cáo nghiệm thu hoàn chỉnh\nĐã đối chiếu đúng tài liệu D8140."
+
+        engine = AutopilotEngine(
+            data_dir=Path(self.tmpdir.name) / "engine_data",
+            loopforge_url=self.lf_url,
+            poll_interval_sec=60.0,
+            llm_runner=fake_llm,
+        )
+        self.engine = engine
+        engine.configure_auth(self.lf_url, mode="token", token="afp_test_token_123")
+        engine.save_delivery_settings(
+            {
+                "gdriveMode": "local_folder",
+                "gdriveLocalDir": str(drive_sync_dir),
+            }
+        )
+
+        # Create a dummy local source repo so deliverable .zip is packaged too
+        local_src = Path(self.tmpdir.name) / "sample_repo"
+        local_src.mkdir()
+        (local_src / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+        self.mock_lf.repositories[0]["url"] = str(local_src)
+
+        created = engine.create_epic(
+            project_id="stm32-fx3u-taegwang",
+            goal_prompt="Làm theo tài liệu fx3u_register_spec.md",
+            ref_paths=[str(ref_dir)],
+            auto_push_github=False,
+            auto_upload_gdrive=True,
+        )
+        epic_id = created["id"]
+
+        for _ in range(40):
+            d = engine.get_epic_detail(epic_id)
+            if d["status"] == "running" and d["tasks"] and d["tasks"][0]["status"] == "running":
+                break
+            time.sleep(0.05)
+
+        # Confirm zero-upload local reference content was injected into Decomposer & LoopForge Issue!
+        self.assertTrue(any("D8140" in p and "ZERO-UPLOAD" in p for p in seen_prompts))
+        d = engine.get_epic_detail(epic_id)
+        issue_desc = self.mock_lf.issues[d["tasks"][0]["issue_id"]]["description"]
+        self.assertIn("fx3u_register_spec.md", issue_desc)
+
+        # Finish Task #1 -> Epic completes and automatically uploads .zip + Report to Google Drive!
+        with self.mock_lf.lock:
+            self.mock_lf.runs[d["tasks"][0]["run_id"]]["status"] = "succeeded"
+        engine.tick_once()
+
+        d = engine.get_epic_detail(epic_id)
+        self.assertEqual(d["status"], "completed")
+        self.assertTrue(bool(d["gdrive_delivery_url"]))
+        uploaded_files = list(drive_sync_dir.rglob("*"))
+        self.assertTrue(any(f.suffix == ".zip" for f in uploaded_files))
+        self.assertTrue(any(f.name.endswith("BAO_CAO_NGHIEM_THU.md") for f in uploaded_files))
+
 
 if __name__ == "__main__":
     unittest.main()

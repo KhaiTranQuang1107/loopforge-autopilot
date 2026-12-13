@@ -21,8 +21,22 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from delivery_manager import (
+    GOOGLE_APPS_SCRIPT_TEMPLATE,
+    create_project_deliverable_bundle,
+    deliver_files_to_gdrive,
+    deliver_to_github,
+    test_gdrive_connection,
+    test_github_connection,
+)
 from loop_templates import ensure_autopilot_workflow
 from loopforge_client import LoopForgeAPIError, LoopForgeClient
+from skills_manager import (
+    SkillSyncManager,
+    build_reference_context_and_dirs,
+    inspect_reference_paths,
+    parse_reference_paths,
+)
 
 
 def _now_iso() -> str:
@@ -81,6 +95,7 @@ class AutopilotEngine:
             pass
 
         self.client = LoopForgeClient(loopforge_url)
+        self.skills_mgr = SkillSyncManager()
         self.poll_interval_sec = poll_interval_sec
         self._custom_llm_runner = llm_runner
         self._stop_event = threading.Event()
@@ -88,6 +103,10 @@ class AutopilotEngine:
 
         self._init_schema()
         self._restore_saved_auth()
+        try:
+            self.skills_mgr.sync_cross_os_skills()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Database Schema & Helpers
@@ -120,6 +139,14 @@ class AutopilotEngine:
                     architecture_summary TEXT NOT NULL DEFAULT '',
                     final_report TEXT NOT NULL DEFAULT '',
                     error_message TEXT NOT NULL DEFAULT '',
+                    ref_paths_json TEXT NOT NULL DEFAULT '[]',
+                    selected_skills_json TEXT NOT NULL DEFAULT '[]',
+                    auto_push_github INTEGER NOT NULL DEFAULT 1,
+                    github_target_repo TEXT NOT NULL DEFAULT '',
+                    github_private INTEGER NOT NULL DEFAULT 1,
+                    auto_upload_gdrive INTEGER NOT NULL DEFAULT 1,
+                    github_delivery_url TEXT NOT NULL DEFAULT '',
+                    gdrive_delivery_url TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -162,6 +189,24 @@ class AutopilotEngine:
                 );
                 """
             )
+            # Non-destructive column migration for existing autopilot.db instances
+            existing_cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(epics)").fetchall()
+            }
+            migrations = [
+                ("ref_paths_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("selected_skills_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("auto_push_github", "INTEGER NOT NULL DEFAULT 1"),
+                ("github_target_repo", "TEXT NOT NULL DEFAULT ''"),
+                ("github_private", "INTEGER NOT NULL DEFAULT 1"),
+                ("auto_upload_gdrive", "INTEGER NOT NULL DEFAULT 1"),
+                ("github_delivery_url", "TEXT NOT NULL DEFAULT ''"),
+                ("gdrive_delivery_url", "TEXT NOT NULL DEFAULT ''"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    self._conn.execute(f"ALTER TABLE epics ADD COLUMN {col_name} {col_def}")
             self._conn.commit()
 
     def _get_setting(self, key: str, default: str = "") -> str:
@@ -270,7 +315,13 @@ class AutopilotEngine:
     # ------------------------------------------------------------------
     # LLM CLI Invocation (Claude Code / Antigravity CLI)
     # ------------------------------------------------------------------
-    def _run_ai_cli(self, prompt: str, cwd: Optional[Path] = None, engine: str = "auto") -> str:
+    def _run_ai_cli(
+        self,
+        prompt: str,
+        cwd: Optional[Path] = None,
+        engine: str = "auto",
+        extra_dirs: Optional[List[str]] = None,
+    ) -> str:
         if self._custom_llm_runner is not None:
             return self._custom_llm_runner(prompt, cwd, engine)
 
@@ -283,6 +334,11 @@ class AutopilotEngine:
         if local_bin not in env.get("PATH", ""):
             env["PATH"] = f"{local_bin}{os.pathsep}{env.get('PATH', '')}"
 
+        dir_flags: List[str] = []
+        for d in (extra_dirs or [])[:12]:
+            if d and Path(d).exists():
+                dir_flags.extend(["--add-dir", str(d)])
+
         for cli_name in order:
             bin_path = _find_cli_binary(cli_name)
             if not bin_path:
@@ -294,15 +350,17 @@ class AutopilotEngine:
                     "-p",
                     "--allowedTools",
                     "Read Glob Grep",
+                    *dir_flags,
                     prompt,
                 ]
             else:
+                # Keep skill & slash-command expansion enabled on Antigravity CLI!
                 cmd = [
                     bin_path,
                     "-p",
                     "--mode",
                     "plan",
-                    "--disable-slash-commands",
+                    *dir_flags,
                     prompt,
                 ]
             try:
@@ -317,6 +375,15 @@ class AutopilotEngine:
                 out = (proc.stdout or "").strip()
                 if proc.returncode == 0 and out:
                     return out
+                # Fallback without --add-dir if an older CLI build rejects the flag
+                if dir_flags and "add-dir" in (proc.stderr or ""):
+                    fallback_cmd = [x for x in cmd if x != "--add-dir" and x not in (extra_dirs or [])]
+                    proc2 = subprocess.run(
+                        fallback_cmd, cwd=work_dir, env=env, capture_output=True, text=True, timeout=420
+                    )
+                    out2 = (proc2.stdout or "").strip()
+                    if proc2.returncode == 0 and out2:
+                        return out2
                 errors.append(f"{cli_name} rc={proc.returncode}: {(proc.stderr or out)[:240]}")
             except Exception as exc:
                 errors.append(f"{cli_name} exc: {exc}")
@@ -437,6 +504,12 @@ class AutopilotEngine:
         target_branch: str = "main",
         verify_cmd: str = "",
         cli_engine: str = "auto",
+        ref_paths: Any = None,
+        selected_skills: Optional[List[str]] = None,
+        auto_push_github: bool = True,
+        github_target_repo: str = "",
+        github_private: bool = True,
+        auto_upload_gdrive: bool = True,
     ) -> Dict[str, Any]:
         if not project_id or not goal_prompt.strip():
             raise ValueError("Cần chọn Project và nhập đề bài tổng của dự án.")
@@ -455,6 +528,9 @@ class AutopilotEngine:
         if not chosen_repo and repos:
             chosen_repo = repos[0]
 
+        norm_refs = parse_reference_paths(ref_paths)
+        norm_skills = [str(s).strip() for s in (selected_skills or []) if str(s).strip()]
+
         branch = (target_branch or chosen_repo.get("defaultBranch") or "main").strip()
         epic_id = "epic-" + uuid.uuid4().hex[:10]
         auto_title = title.strip() or goal_prompt.strip().splitlines()[0][:80]
@@ -466,8 +542,10 @@ class AutopilotEngine:
                 INSERT INTO epics(
                     id, title, goal_prompt, project_id, project_name,
                     repo_id, repo_name, repo_url, target_branch, workflow_id,
-                    verify_cmd, cli_engine, status, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'surveying', ?, ?)
+                    verify_cmd, cli_engine, ref_paths_json, selected_skills_json,
+                    auto_push_github, github_target_repo, github_private, auto_upload_gdrive,
+                    status, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'surveying', ?, ?)
                 """,
                 (
                     epic_id,
@@ -486,15 +564,22 @@ class AutopilotEngine:
                     "",
                     verify_cmd.strip(),
                     cli_engine or "auto",
+                    json.dumps(norm_refs, ensure_ascii=False),
+                    json.dumps(norm_skills, ensure_ascii=False),
+                    1 if auto_push_github else 0,
+                    github_target_repo.strip(),
+                    1 if github_private else 0,
+                    1 if auto_upload_gdrive else 0,
                     now,
                     now,
                 ),
             )
             self._conn.commit()
 
+        extra_note = f" (kèm {len(norm_refs)} đường dẫn tài liệu cục bộ)" if norm_refs else ""
         self.log_event(
             epic_id,
-            f"Khởi tạo Epic tự hành cho project '{proj.get('name', project_id)}' (nhánh '{branch}'). Bắt đầu khảo sát codebase & tách cây Task...",
+            f"Khởi tạo Epic tự hành cho project '{proj.get('name', project_id)}' (nhánh '{branch}'){extra_note}. Bắt đầu khảo sát codebase & tách cây Task...",
         )
 
         threading.Thread(
@@ -526,16 +611,26 @@ class AutopilotEngine:
                 f"Đã cài đặt & xuất bản LOOP tự hành '{wf_id}' (Planner/Reviewer={wf_info['plannerExecutor']}, Coder={wf_info['coderExecutor']}).",
             )
 
-            # 2. Sync repository mirror & build codebase snapshot
+            # 2. Sync skills, repository mirror & zero-upload reference documents
+            try:
+                self.skills_mgr.sync_cross_os_skills()
+            except Exception:
+                pass
             repo_dir = self._sync_repo_mirror(epic_id, epic["repo_url"], epic["target_branch"])
             snapshot = self._collect_repo_snapshot(repo_dir)
+
+            ref_paths = json.loads(epic.get("ref_paths_json") or "[]")
+            sel_skills = json.loads(epic.get("selected_skills_json") or "[]")
+            ref_ctx, ref_dirs = build_reference_context_and_dirs(ref_paths)
+            skills_ctx, skill_dirs = self.skills_mgr.build_skills_prompt_and_dirs(sel_skills or None)
+            extra_dirs = list(dict.fromkeys(ref_dirs + skill_dirs))
 
             # 3. Call Architect AI to decompose the Epic into an ordered Task DAG
             decompose_prompt = (
                 "Bạn là Principal Software/Firmware Architect điều phối hệ thống AI tự hành.\n"
-                "Hãy đọc kỹ cấu trúc codebase thực tế bên dưới và ĐỀ BÀI TỔNG của người dùng, sau đó chia nhỏ "
-                "đề bài thành một danh sách các Task kỹ thuật tuần tự, độc lập, có thể biên dịch và kiểm thử tự động "
-                "ở cuối MỖI Task (từ 2 đến 10 Task tuỳ độ lớn đề bài; không tạo task rỗng/thừa).\n\n"
+                "Hãy đọc kỹ cấu trúc codebase thực tế, TÀI LIỆU THAM KHẢO CỤC BỘ (nếu có) và ĐỀ BÀI TỔNG của người dùng, "
+                "sau đó chia nhỏ đề bài thành một danh sách các Task kỹ thuật tuần tự, độc lập, có thể biên dịch và "
+                "kiểm thử tự động ở cuối MỖI Task (từ 2 đến 10 Task tuỳ độ lớn đề bài; không tạo task rỗng/thừa).\n\n"
                 "YÊU CẦU BẮT BUỘC:\n"
                 "- Mỗi Task phải giữ repo ở trạng thái BUILD XANH + PASS 100% UNIT TEST sau khi hoàn thành.\n"
                 "- `depends_on` là mảng các `seq_num` đứng trước mà Task này phụ thuộc (VD `[1]` hoặc `[1, 2]`).\n"
@@ -559,10 +654,14 @@ class AutopilotEngine:
                 "```\n\n"
                 f"=== ĐỀ BÀI TỔNG TỪ NGƯỜI DÙNG ===\n{epic['goal_prompt']}\n\n"
                 f"=== LỆNH VERIFY NGƯỜI DÙNG GỢI Ý (NẾU CÓ) ===\n{epic['verify_cmd'] or '(Tự động nhận diện theo repo)'}\n\n"
-                f"=== SNAPSHOT CODEBASE HIỆN TẠI ===\n{snapshot}\n"
+                + (f"{ref_ctx}\n\n" if ref_ctx else "")
+                + (f"{skills_ctx}\n\n" if skills_ctx else "")
+                + f"=== SNAPSHOT CODEBASE HIỆN TẠI ===\n{snapshot}\n"
             )
 
-            raw_resp = self._run_ai_cli(decompose_prompt, cwd=repo_dir, engine=epic["cli_engine"])
+            raw_resp = self._run_ai_cli(
+                decompose_prompt, cwd=repo_dir, engine=epic["cli_engine"], extra_dirs=extra_dirs
+            )
             plan_obj = extract_json_object(raw_resp)
 
             raw_tasks = plan_obj.get("tasks") or []
@@ -604,6 +703,8 @@ class AutopilotEngine:
                         acceptance=t_acc,
                         verify_cmd=t_ver,
                         prior_summaries=[],
+                        ref_ctx=ref_ctx,
+                        skills_ctx=skills_ctx,
                     ),
                     "kind": "requirement",
                     "workflowId": wf_id,
@@ -674,6 +775,8 @@ class AutopilotEngine:
         acceptance: str,
         verify_cmd: str,
         prior_summaries: List[str],
+        ref_ctx: str = "",
+        skills_ctx: str = "",
     ) -> str:
         parts = [
             f"# [Autopilot Task {seq_num}/{total_tasks}] {title}",
@@ -682,6 +785,10 @@ class AutopilotEngine:
         ]
         if arch_summary:
             parts.extend(["\n### Tóm tắt Kiến trúc & Bất biến", arch_summary])
+        if ref_ctx:
+            parts.extend(["\n## Tài liệu & Thư mục Tham khảo Cục bộ (Đọc trực tiếp trên đĩa)", ref_ctx])
+        if skills_ctx:
+            parts.extend(["\n## Kỹ năng AI chuyên môn đã cài đặt (Skills)", skills_ctx])
         if prior_summaries:
             parts.append("## 2. Bàn giao Ngữ cảnh từ các Task đã hoàn thành trước đó")
             parts.extend(prior_summaries)
@@ -776,6 +883,11 @@ class AutopilotEngine:
             if pt["status"] == "done" and pt["seq_num"] < task["seq_num"]
         ]
 
+        ref_paths = json.loads(epic.get("ref_paths_json") or "[]")
+        sel_skills = json.loads(epic.get("selected_skills_json") or "[]")
+        ref_ctx, _ = build_reference_context_and_dirs(ref_paths)
+        skills_ctx, _ = self.skills_mgr.build_skills_prompt_and_dirs(sel_skills or None)
+
         updated_desc = self._format_issue_description(
             epic_goal=epic["goal_prompt"],
             arch_summary=epic["architecture_summary"],
@@ -786,6 +898,8 @@ class AutopilotEngine:
             acceptance=task["acceptance_criteria"],
             verify_cmd=task["verify_cmd"] or epic["verify_cmd"],
             prior_summaries=prior_summaries,
+            ref_ctx=ref_ctx,
+            skills_ctx=skills_ctx,
         )
 
         issue_payload: Dict[str, Any] = {
@@ -978,6 +1092,175 @@ class AutopilotEngine:
             self._conn.commit()
         self.log_event(epic_id, "Dự án đã hoàn tất trọn vẹn! Sẵn sàng trả lời mọi câu hỏi ở mục Hỏi Đáp (Q&A).")
 
+        # Automatically push to GitHub & upload deliverable bundle to Google Drive if enabled
+        want_gh = bool(epic.get("auto_push_github", 1))
+        want_gd = bool(epic.get("auto_upload_gdrive", 1))
+        if want_gh or want_gd:
+            self.deliver_epic(
+                epic_id,
+                push_github=want_gh,
+                upload_gdrive=want_gd,
+                quiet_if_unconfigured=True,
+            )
+
+    # ------------------------------------------------------------------
+    # Post-Completion Auto-Delivery (GitHub & Google Drive) + Settings
+    # ------------------------------------------------------------------
+    _DELIVERY_KEYS = (
+        "github_token",
+        "gdrive_mode",
+        "gdrive_folder_id",
+        "gdrive_webapp_url",
+        "gdrive_webapp_secret",
+        "gdrive_local_dir",
+        "gdrive_rclone_remote",
+        "gdrive_client_id",
+        "gdrive_client_secret",
+        "gdrive_refresh_token",
+    )
+
+    def _raw_delivery_settings(self) -> Dict[str, str]:
+        return {k: self._get_setting(f"delivery_{k}", "") for k in self._DELIVERY_KEYS}
+
+    def get_delivery_settings(self) -> Dict[str, Any]:
+        raw = self._raw_delivery_settings()
+        gh_check = test_github_connection(raw.get("github_token", ""))
+        return {
+            "githubTokenConfigured": bool(raw.get("github_token")) or bool(gh_check.get("ok")),
+            "githubAccount": gh_check if gh_check.get("ok") else None,
+            "gdriveMode": raw.get("gdrive_mode") or "apps_script",
+            "gdriveFolderId": raw.get("gdrive_folder_id", ""),
+            "gdriveWebappUrl": raw.get("gdrive_webapp_url", ""),
+            "gdriveWebappSecretSet": bool(raw.get("gdrive_webapp_secret")),
+            "gdriveLocalDir": raw.get("gdrive_local_dir", ""),
+            "gdriveRcloneRemote": raw.get("gdrive_rclone_remote", ""),
+            "gdriveClientId": raw.get("gdrive_client_id", ""),
+            "gdriveOauthConfigured": bool(
+                raw.get("gdrive_client_id")
+                and raw.get("gdrive_client_secret")
+                and raw.get("gdrive_refresh_token")
+            ),
+            "appsScriptTemplate": GOOGLE_APPS_SCRIPT_TEMPLATE,
+        }
+
+    def save_delivery_settings(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        mapping = {
+            "githubToken": "github_token",
+            "gdriveMode": "gdrive_mode",
+            "gdriveFolderId": "gdrive_folder_id",
+            "gdriveWebappUrl": "gdrive_webapp_url",
+            "gdriveWebappSecret": "gdrive_webapp_secret",
+            "gdriveLocalDir": "gdrive_local_dir",
+            "gdriveRcloneRemote": "gdrive_rclone_remote",
+            "gdriveClientId": "gdrive_client_id",
+            "gdriveClientSecret": "gdrive_client_secret",
+            "gdriveRefreshToken": "gdrive_refresh_token",
+        }
+        secret_fields = {"githubToken", "gdriveWebappSecret", "gdriveClientSecret", "gdriveRefreshToken"}
+        for ui_key, db_key in mapping.items():
+            if ui_key in body:
+                val = str(body.get(ui_key) or "").strip()
+                # Preserve existing secret if user leaves secret box empty during non-secret update
+                if ui_key in secret_fields and val == "":
+                    continue
+                if val == "__CLEAR__":
+                    val = ""
+                self._set_setting(f"delivery_{db_key}", val)
+        return self.get_delivery_settings()
+
+    def test_delivery(self, target: str) -> Dict[str, Any]:
+        raw = self._raw_delivery_settings()
+        if target == "github":
+            return test_github_connection(raw.get("github_token", ""))
+        if target == "gdrive":
+            return test_gdrive_connection(raw, self.data_dir / "deliverables" / "_probe")
+        raise ValueError(f"Target không hợp lệ: {target}")
+
+    def deliver_epic(
+        self,
+        epic_id: str,
+        push_github: bool = True,
+        upload_gdrive: bool = True,
+        quiet_if_unconfigured: bool = False,
+    ) -> Dict[str, Any]:
+        epic = self._get_epic_row(epic_id)
+        if not epic:
+            raise ValueError("Không tìm thấy Epic.")
+
+        settings = self._raw_delivery_settings()
+        repo_dir = self._sync_repo_mirror(epic_id, epic["repo_url"], epic["target_branch"])
+        memory_md = self._read_project_memory(epic)
+        out_dir = self.data_dir / "deliverables" / epic_id
+        zip_path, report_path = create_project_deliverable_bundle(out_dir, epic, repo_dir, memory_md)
+        report_md = report_path.read_text(encoding="utf-8")
+
+        results: Dict[str, Any] = {}
+
+        if push_github:
+            gh_res = deliver_to_github(
+                epic=epic,
+                repo_dir=repo_dir,
+                report_markdown=report_md,
+                settings=settings,
+                new_repo_name=epic.get("github_target_repo", ""),
+                new_repo_private=bool(epic.get("github_private", 1)),
+            )
+            results["github"] = gh_res
+            if gh_res.get("ok"):
+                with self._db_lock:
+                    self._conn.execute(
+                        "UPDATE epics SET github_delivery_url = ?, updated_at = ? WHERE id = ?",
+                        (gh_res.get("url", ""), _now_iso(), epic_id),
+                    )
+                    self._conn.commit()
+                self.log_event(
+                    epic_id,
+                    f"🐙 Đã tự động đẩy kết quả hoàn chỉnh lên GitHub: {gh_res.get('url')} (commit {gh_res.get('commit')})",
+                )
+            elif not quiet_if_unconfigured or repo_dir:
+                self.log_event(epic_id, f"Lưu ý đẩy GitHub: {gh_res.get('error')}", "warn")
+
+        if upload_gdrive:
+            gmode = (settings.get("gdrive_mode") or "").strip()
+            has_gd_cfg = bool(
+                (gmode == "apps_script" and settings.get("gdrive_webapp_url"))
+                or (gmode == "local_folder" and settings.get("gdrive_local_dir"))
+                or (gmode == "rclone" and settings.get("gdrive_rclone_remote"))
+                or (
+                    gmode == "oauth_refresh"
+                    and settings.get("gdrive_client_id")
+                    and settings.get("gdrive_refresh_token")
+                )
+            )
+            if has_gd_cfg or not quiet_if_unconfigured:
+                upload_list: List[ tuple[Path, str] ] = [(report_path, "text/markdown")]
+                if zip_path and zip_path.exists():
+                    upload_list.append((zip_path, "application/zip"))
+                sub_name = f"{epic.get('project_name') or epic['id']}_{epic_id}"
+                sub_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", sub_name)
+                gd_res = deliver_files_to_gdrive(upload_list, sub_name, settings)
+                results["gdrive"] = gd_res
+                if gd_res.get("ok"):
+                    with self._db_lock:
+                        self._conn.execute(
+                            "UPDATE epics SET gdrive_delivery_url = ?, updated_at = ? WHERE id = ?",
+                            (gd_res.get("url", ""), _now_iso(), epic_id),
+                        )
+                        self._conn.commit()
+                    self.log_event(
+                        epic_id,
+                        f"☁️ Đã tự động đóng gói (.zip + Báo cáo) và tải lên Google Drive: {gd_res.get('url')}",
+                    )
+                else:
+                    self.log_event(epic_id, f"Lưu ý tải lên Google Drive: {gd_res.get('error')}", "warn")
+            else:
+                self.log_event(
+                    epic_id,
+                    "Đã đóng gói sẵn bản bàn giao (.zip + Báo cáo). Vào nút '☁️ GitHub & Drive' để kết nối Drive và tải lên 1 chạm.",
+                )
+
+        return {"results": results, "epic": self.get_epic_detail(epic_id)}
+
     # ------------------------------------------------------------------
     # Mechanism 4: Grounded Project Q&A Chat
     # ------------------------------------------------------------------
@@ -1010,20 +1293,28 @@ class AutopilotEngine:
         )
         repo_dir = self._sync_repo_mirror(epic_id, epic["repo_url"], epic["target_branch"])
         memory_md = self._read_project_memory(epic)
+        ref_paths = json.loads(epic.get("ref_paths_json") or "[]")
+        sel_skills = json.loads(epic.get("selected_skills_json") or "[]")
+        ref_ctx, ref_dirs = build_reference_context_and_dirs(ref_paths)
+        _, skill_dirs = self.skills_mgr.build_skills_prompt_and_dirs(sel_skills or None)
+        extra_dirs = list(dict.fromkeys(ref_dirs + skill_dirs))
 
         qa_prompt = (
             "Bạn là Kiến trúc sư trưởng phụ trách giải đáp kết quả dự án cho người dùng bằng tiếng Việt.\n"
             "Hãy trả lời chính xác, đi thẳng vào trọng tâm, trích dẫn đúng tên file / hàm / thanh ghi / commit thực tế "
-            "trong repository hiện tại (bạn có quyền dùng công cụ Read/Grep/Glob đọc trực tiếp code thật trong thư mục hiện tại nếu cần kiểm chứng).\n\n"
+            "trong repository hiện tại (bạn có quyền dùng công cụ Read/Grep/Glob đọc trực tiếp code thật và tài liệu tham khảo nếu cần kiểm chứng).\n\n"
             f"=== ĐỀ BÀI DỰ ÁN ===\n{epic['goal_prompt']}\n\n"
-            f"=== TRẠNG THÁI HIỆN TẠI ({epic['status']}) & DANH SÁCH TASK ===\n{tasks_text}\n\n"
+            + (f"{ref_ctx}\n\n" if ref_ctx else "")
+            + f"=== TRẠNG THÁI HIỆN TẠI ({epic['status']}) & DANH SÁCH TASK ===\n{tasks_text}\n\n"
             f"=== BÁO CÁO NGHIỆM THU ===\n{epic['final_report'][:3000]}\n\n"
             f"=== SỔ TAY TRI THỨC (docs/AI_PROJECT_MEMORY.md) ===\n{memory_md[:5000]}\n\n"
             f"=== LỊCH SỬ HỎI ĐÁP GẦN ĐÂY ===\n{history_text}\n\n"
             f"=== CÂU HỎI MỚI CỦA NGƯỜI DÙNG ===\n{q}\n"
         )
 
-        answer = self._run_ai_cli(qa_prompt, cwd=repo_dir, engine=epic["cli_engine"])
+        answer = self._run_ai_cli(
+            qa_prompt, cwd=repo_dir, engine=epic["cli_engine"], extra_dirs=extra_dirs
+        )
         now = _now_iso()
         with self._db_lock:
             self._conn.execute(

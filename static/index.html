@@ -12,7 +12,7 @@
       <div class="brand-logo">LF</div>
       <div>
         <div class="brand-title">LoopForge Autopilot</div>
-        <div class="brand-sub">Giao 1 đề bài dự án → AI tự chia Task DAG, tự code, tự test cứng, tự nghiệm thu A → Z</div>
+        <div class="brand-sub">Giao 1 đề bài + Gắn link tài liệu máy → AI tự chia Task, tự code/test, xong tự đẩy GitHub & Google Drive</div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -20,9 +20,11 @@
         <span class="conn-dot"></span>
         <span id="connText">Đang kiểm tra LoopForge...</span>
       </div>
+      <button class="btn btn-sm" id="btnOpenSkills">🧩 Skills AI (<span id="skillCountBadge">0</span>)</button>
+      <button class="btn btn-sm" id="btnOpenDelivery">☁️ GitHub & Drive</button>
       <button class="btn btn-sm" id="btnOpenAuth">Kết nối LoopForge</button>
       <a class="btn btn-sm" id="linkLoopForge" href="http://localhost:8090" target="_blank" rel="noopener">
-        Mở LoopForge (:8090) ↗
+        LoopForge (:8090) ↗
       </a>
     </div>
   </header>
@@ -86,9 +88,140 @@
     </div>
   </div>
 
+  <!-- Live Skills Modal (Claude Code + Antigravity) -->
+  <div class="modal-backdrop" id="skillsModal">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2>🧩 Skills AI Tự Động Nhận Diện (Claude Code & Antigravity)</h2>
+        <button class="btn btn-sm" id="btnCloseSkills">✕</button>
+      </div>
+      <p style="margin:0 0 12px;color:var(--text-muted);font-size:13px;">
+        Mỗi khi bạn cài thêm Skill mới cho <b>Claude Code</b> (<code>~/.claude/skills</code>) hoặc <b>Antigravity</b> (<code>~/.gemini/.../skills</code>) trên <b>cả Windows lẫn WSL2</b>, Autopilot tự động quét trực tiếp và đồng bộ cầu nối để các Agent sử dụng ngay mà không cần khởi động lại web.
+      </p>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div id="skillsSyncSummary" style="font-size:12.5px;color:#86efac;"></div>
+        <button class="btn btn-sm btn-primary" id="btnRefreshSkills">🔄 Quét & Đồng bộ lại ngay</button>
+      </div>
+      <div id="skillsListBox" class="skills-grid"></div>
+    </div>
+  </div>
+
+  <!-- GitHub & Google Drive Delivery Settings Modal -->
+  <div class="modal-backdrop" id="deliveryModal">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2>☁️ Cấu Hình Tự Động Đẩy GitHub & Google Drive Khi Xong Dự Án</h2>
+        <button class="btn btn-sm" id="btnCloseDelivery">✕</button>
+      </div>
+
+      <div class="delivery-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;font-size:14.5px;">🐙 1. Tài khoản GitHub nhận kết quả</h3>
+          <button type="button" class="btn btn-sm" id="btnTestGithub">🧪 Kiểm tra kết nối GitHub</button>
+        </div>
+        <div id="githubStatusBox" class="info-banner">Đang kiểm tra thông tin GitHub trên máy...</div>
+        <div class="form-group" style="margin-top:10px;">
+          <label>GitHub Personal Access Token (`ghp_...`) — Để trống nếu đã đăng nhập sẵn trên WSL2/Git</label>
+          <input type="password" id="delivGithubToken" placeholder="Tự động dùng ~/.git-credentials nếu để trống" />
+        </div>
+      </div>
+
+      <div class="delivery-section" style="margin-top:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3 style="margin:0;font-size:14.5px;">☁️ 2. Google Drive nhận file đóng gói (.zip + Báo cáo nghiệm thu)</h3>
+          <button type="button" class="btn btn-sm" id="btnTestGdrive">🧪 Test tải thử lên Drive</button>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label>Phương thức kết nối Google Drive</label>
+            <select id="delivGdriveMode">
+              <option value="apps_script">1. Google Apps Script Bridge (Khuyên dùng - Miễn phí 1 phút)</option>
+              <option value="local_folder">2. Thư mục Google Drive Desktop trên máy (G:\My Drive\...)</option>
+              <option value="oauth_refresh">3. Google Drive REST API v3 (OAuth2 Refresh Token)</option>
+              <option value="rclone">4. Rclone Remote trên Linux/WSL (VD: gdrive:Autopilot)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Link hoặc ID Thư mục Google Drive đích (Tùy chọn)</label>
+            <input type="text" id="delivGdriveFolderId" placeholder="Dán link https://drive.google.com/drive/folders/... hoặc để trống" />
+          </div>
+        </div>
+
+        <!-- Mode: Apps Script -->
+        <div id="gdBoxAppsScript">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>Google Apps Script Web App URL *</label>
+              <input type="text" id="delivWebappUrl" placeholder="https://script.google.com/macros/s/AKfycb.../exec" />
+            </div>
+            <div class="form-group">
+              <label>Mã bí mật bảo vệ (Secret Token - Tùy chọn)</label>
+              <input type="password" id="delivWebappSecret" placeholder="Để trống nếu không đặt SECRET_TOKEN" />
+            </div>
+          </div>
+          <details class="script-guide">
+            <summary>📋 Bấm vào đây để lấy mã Google Apps Script cài trong 45 giây (chạy 24/7 cho mọi Gmail cá nhân)</summary>
+            <ol style="font-size:12px;color:var(--text-muted);margin:8px 0;padding-left:18px;">
+              <li>Mở <a href="https://script.google.com" target="_blank" rel="noopener" style="color:var(--blue)">https://script.google.com</a> bằng Gmail của bạn → Bấm <b>Dự án mới (New project)</b>.</li>
+              <li>Xóa mã mặc định, bấm nút <b>Copy mã Script</b> bên dưới dán vào → Bấm biểu tượng Đĩa mềm Lưu lại.</li>
+              <li>Bấm <b>Triển khai (Deploy) → Tùy chọn triển khai mới (New deployment)</b> → Chọn loại <b>Ứng dụng web (Web app)</b> → Quyền truy cập chọn <b>Bất kỳ ai (Anyone)</b> → Bấm <b>Deploy</b> & cấp quyền Drive → Copy đường link <code>https://script.google.com/macros/s/.../exec</code> dán vào ô phía trên!</li>
+            </ol>
+            <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+              <button type="button" class="btn btn-sm btn-primary" id="btnCopyAppsScript">📋 Copy mã Google Apps Script</button>
+            </div>
+            <pre id="appsScriptCodeBox" class="script-pre"></pre>
+          </details>
+        </div>
+
+        <!-- Mode: Local Sync Folder -->
+        <div id="gdBoxLocal" class="hidden">
+          <div class="form-group">
+            <label>Đường dẫn thư mục Google Drive trên máy tính *</label>
+            <input type="text" id="delivLocalDir" placeholder='VD: G:\My Drive\LoopForge_Autopilot hoặc /mnt/g/My Drive/LoopForge_Autopilot' />
+            <div class="form-hint">Hỗ trợ tự động đổi đường dẫn Windows sang WSL2. Google Drive Desktop sẽ tự đồng bộ lên mây.</div>
+          </div>
+        </div>
+
+        <!-- Mode: OAuth2 -->
+        <div id="gdBoxOauth" class="hidden">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>OAuth Client ID *</label>
+              <input type="text" id="delivClientId" placeholder="xxxx.apps.googleusercontent.com" />
+            </div>
+            <div class="form-group">
+              <label>OAuth Client Secret *</label>
+              <input type="password" id="delivClientSecret" placeholder="GOCSPX-..." />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>OAuth Refresh Token (scope `drive`) *</label>
+            <input type="password" id="delivRefreshToken" placeholder="1//04..." />
+          </div>
+        </div>
+
+        <!-- Mode: rclone -->
+        <div id="gdBoxRclone" class="hidden">
+          <div class="form-group">
+            <label>Tên Rclone Remote & Thư mục *</label>
+            <input type="text" id="delivRcloneRemote" placeholder="VD: gdrive:LoopForge_Autopilot" />
+          </div>
+        </div>
+      </div>
+
+      <div id="delivFeedback" class="info-banner hidden" style="margin-top:12px;"></div>
+
+      <div class="modal-footer">
+        <button class="btn" id="btnCancelDelivery">Đóng</button>
+        <button class="btn btn-primary" id="btnSaveDelivery">💾 Lưu cấu hình GitHub & Drive</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Create Epic Modal -->
   <div class="modal-backdrop" id="epicModal">
-    <div class="modal-card">
+    <div class="modal-card modal-wide">
       <div class="modal-header">
         <h2>Giao Đề Bài Dự Án Tự Hành A → Z</h2>
         <button class="btn btn-sm" id="btnCloseEpic">✕</button>
@@ -111,8 +244,19 @@
       </div>
 
       <div class="form-group">
-        <label>Đề bài tổng của bạn (AI sẽ tự khảo sát code thật & chia thành chuỗi Task) *</label>
-        <textarea class="form-textarea" id="epicGoalPrompt" placeholder="Ví dụ: Hãy khảo sát toàn bộ firmware PLC STM32 hiện tại, bổ sung nhóm lệnh phát xung về gốc ZRN/DZRN (FNC 156), hỗ trợ đọc trạng thái M10..M40 qua cổng lập trình FX cho màn hình HMI, viết đầy đủ unit test kiểm chứng và cập nhật tài liệu sơ đồ thanh ghi."></textarea>
+        <label>Đề bài tổng của bạn (AI sẽ tự khảo sát code thật + tài liệu tham khảo & chia thành chuỗi Task) *</label>
+        <textarea class="form-textarea" id="epicGoalPrompt" placeholder="Nhập toàn bộ yêu cầu dự án của bạn tại đây..."></textarea>
+      </div>
+
+      <!-- NEW: Zero-Upload Local Reference Paths -->
+      <div class="form-group ref-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <label style="margin:0;">📚 Trỏ đường dẫn Tài liệu / Thư mục nặng trên máy (Không cần Upload)</label>
+          <button type="button" class="btn btn-sm" id="btnInspectPaths">🔍 Kiểm tra đường dẫn</button>
+        </div>
+        <textarea class="form-textarea" id="epicRefPaths" style="min-height:68px;" placeholder='Mỗi dòng 1 đường dẫn file hoặc cả thư mục trên Windows/Linux. Ví dụ:&#10;D:\Datasheets\FX3U_Manual&#10;"C:\Users\TenBan\Documents\So_do_chan_PLC.pdf"'></textarea>
+        <div class="form-hint">Mẹo: Bấm chuột phải vào file/thư mục trong Windows Explorer chọn <b>Copy as path</b> rồi dán thẳng vào đây. AI đọc trực tiếp trên ổ cứng, nhanh tức thì với cả bộ tài liệu hàng GB!</div>
+        <div id="refInspectResult" class="hidden" style="margin-top:8px;"></div>
       </div>
 
       <div class="form-row-2">
@@ -121,11 +265,11 @@
           <input type="text" id="epicBranch" value="main" />
         </div>
         <div class="form-group">
-          <label>Engine phân rã & Hỏi đáp</label>
+          <label>Engine phân rã & Hỏi đáp (Tự nạp Skills đã cài)</label>
           <select id="epicEngine">
             <option value="auto">Tự động (Claude Code → Antigravity CLI)</option>
-            <option value="claude">Claude Code CLI</option>
-            <option value="agy">Antigravity CLI (agy)</option>
+            <option value="claude">Claude Code CLI (kèm ~/.claude/skills)</option>
+            <option value="agy">Antigravity CLI (kèm ~/.gemini/.../skills)</option>
           </select>
         </div>
       </div>
@@ -133,7 +277,28 @@
       <div class="form-group">
         <label>Lệnh kiểm chứng cứng tùy chọn (Hard Verification Command)</label>
         <input type="text" id="epicVerifyCmd" placeholder="Để trống để tự động nhận diện CMake/CTest, Go, Node, Pytest..." />
-        <div class="form-hint">Task chỉ được phép qua vòng khi lệnh build/test này trả về mã thoát 0 (exit code 0).</div>
+      </div>
+
+      <!-- NEW: Auto-Delivery Options -->
+      <div class="delivery-checks-box">
+        <div style="font-weight:700;font-size:12.5px;margin-bottom:8px;color:#c9c2ff;">
+          🚀 Tự động bàn giao sản phẩm ngay khi hoàn thành 100% Task:
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="epicAutoGithub" checked />
+          <span>🐙 Tự động đẩy toàn bộ code đã kiểm chứng + Báo cáo nghiệm thu lên <b>GitHub</b></span>
+        </label>
+        <div class="form-row-2" style="margin:6px 0 10px 24px;">
+          <input type="text" id="epicGithubTargetRepo" placeholder="Tên repo GitHub mới (để trống = đẩy vào repo hiện tại)" />
+          <select id="epicGithubPrivate">
+            <option value="true"> Tạo Repo mới ở chế độ Private (Riêng tư)</option>
+            <option value="false"> Tạo Repo mới ở chế độ Public (Công khai)</option>
+          </select>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="epicAutoGdrive" checked />
+          <span>☁️ Tự động đóng gói <code>.zip</code> + Báo cáo nghiệm thu và tải lên <b>Google Drive</b> của tôi</span>
+        </label>
       </div>
 
       <div id="epicCreateError" class="alert-banner hidden"></div>

@@ -1,4 +1,4 @@
-/* LoopForge Autopilot Frontend Application */
+/* LoopForge Autopilot Frontend Application (v1.1: Skills Sync, Zero-Upload Local Paths, Auto GitHub & Google Drive) */
 (() => {
   const state = {
     auth: { reachable: false, authenticated: false, baseUrl: "http://127.0.0.1:8090" },
@@ -8,6 +8,8 @@
     selectedEpic: null,
     activeTab: "dag", // 'dag' | 'report' | 'qa'
     projects: [],
+    skillsInfo: { skills: [], total: 0, syncedFromWindows: 0 },
+    deliverySettings: null,
     qaSending: false,
   };
 
@@ -24,25 +26,15 @@
   function renderMarkdown(md) {
     if (!md) return "<span style='color:var(--text-dim)'>Chưa có dữ liệu.</span>";
     let html = escapeHtml(md);
-    // Code blocks
-    html = html.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
-      return `<pre><code>${code}</code></pre>`;
-    });
-    // Inline code
+    html = html.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => `<pre><code>${code}</code></pre>`);
     html = html.replace(/`([^`\n]+)`/g, '<span class="code-inline">$1</span>');
-    // Headings
     html = html.replace(/^### (.+)$/gm, "<h4>$1</h4>");
     html = html.replace(/^## (.+)$/gm, "<h3>$1</h3>");
     html = html.replace(/^# (.+)$/gm, "<h2>$1</h2>");
-    // Bold
     html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    // Bullet lines
     html = html.replace(/^- (.+)$/gm, "• $1");
-    // Newlines outside pre
     const parts = html.split(/(<pre>[\s\S]*?<\/pre>)/g);
-    return parts
-      .map((p) => (p.startsWith("<pre>") ? p : p.replace(/\n/g, "<br/>")))
-      .join("");
+    return parts.map((p) => (p.startsWith("<pre>") ? p : p.replace(/\n/g, "<br/>"))).join("");
   }
 
   function browserLoopForgeUrl(rawUrl) {
@@ -78,7 +70,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Status & Sidebar
+  // Status, Skills Count & Sidebar
   // ------------------------------------------------------------------
   async function refreshStatus() {
     try {
@@ -97,10 +89,18 @@
         pill.className = "conn-pill err";
         txt.textContent = "Không kết nối được LoopForge (:8090)";
       }
-    } catch (e) {
+    } catch (_) {
       $("connPill").className = "conn-pill err";
       $("connText").textContent = "Mất kết nối Autopilot Server";
     }
+  }
+
+  async function refreshSkillsBadge() {
+    try {
+      const info = await api("/api/skills");
+      state.skillsInfo = info;
+      $("skillCountBadge").textContent = String(info.total || 0);
+    } catch (_) {}
   }
 
   async function refreshEpics() {
@@ -163,7 +163,6 @@
   async function loadSelectedEpic(scrollTop = false) {
     if (!state.selectedEpicId) return;
     try {
-      // Do not overwrite user typing in Q&A box during background polling
       const activeInput = document.activeElement;
       const typingInQa = activeInput && activeInput.id === "qaQuestionInput";
       const savedDraft = typingInQa ? activeInput.value : null;
@@ -187,11 +186,11 @@
       pane.innerHTML = `
         <div class="empty-hero">
           <h1>Hệ Thống Kỹ Sư AI Tự Hành Trên Nền LoopForge</h1>
-          <p>Bạn chỉ cần giao <b>một đề bài lớn duy nhất</b>. Hệ thống sẽ tự động vận hành xuyên suốt 4 cơ chế kiểm soát chất lượng cấp doanh nghiệp mà không cần bạn nhắc lệnh giữa chừng:</p>
+          <p>Giao <b>1 đề bài lớn duy nhất</b> + trỏ thẳng đường dẫn tài liệu nặng trên máy. AI tự động chia Task, viết code, vượt cổng kiểm thử cứng, review chéo và <b>tự đẩy sản phẩm hoàn chỉnh lên GitHub & Google Drive</b> của bạn:</p>
           <div class="mech-grid">
             <div class="mech-card">
-              <h3>1. Tự khảo sát & Chia cây Task DAG</h3>
-              <p>AI đọc cấu trúc code thật trong repository, tự động bóc tách đề bài thành các Task nhỏ độc lập theo đúng thứ tự phụ thuộc kỹ thuật.</p>
+              <h3>1. Khảo sát Code + Tài liệu máy (Zero-Upload)</h3>
+              <p>Đọc trực tiếp repo thật và các thư mục datasheet/tài liệu nặng ngay trên ổ cứng máy tính mà không tốn thời gian upload, tự nạp Skills của Claude & Antigravity.</p>
             </div>
             <div class="mech-card">
               <h3>2. Cổng Kiểm Chứng Cứng (Hard Gate)</h3>
@@ -199,21 +198,23 @@
             </div>
             <div class="mech-card">
               <h3>3. Review Đối Kháng & Tự Nối Tiếp</h3>
-              <p>Một Agent Reviewer độc lập soi git diff, merge nhánh sạch rồi trình điều phối tự động kích hoạt Task kế tiếp kèm ngữ cảnh bàn giao.</p>
+              <p>Agent Reviewer độc lập soi git diff, merge nhánh sạch rồi trình điều phối tự động kích hoạt Task kế tiếp kèm ngữ cảnh bàn giao.</p>
             </div>
             <div class="mech-card">
-              <h3>4. Bộ Nhớ Tri Thức & Hỏi Đáp Cuối</h3>
-              <p>Tự động tích lũy kiến trúc vào <code>docs/AI_PROJECT_MEMORY.md</code> và tổng hợp báo cáo để bạn chất vấn bất kỳ chi tiết nào khi xong việc.</p>
+              <h3>4. Tự Đẩy GitHub & Google Drive + Q&A</h3>
+              <p>Xong 100% Task tự động đẩy code + báo cáo lên GitHub, đóng gói <code>.zip</code> đẩy lên Google Drive và mở khung Hỏi Đáp nghiệm thu.</p>
             </div>
           </div>
-          <div style="display:flex;gap:12px;">
+          <div style="display:flex;flex-wrap:wrap;gap:10px;">
             <button class="btn btn-primary" id="heroBtnNew">+ Giao Đề Bài Dự Án Đầu Tiên</button>
-            <button class="btn" id="heroBtnAuth">Cấu hình kết nối LoopForge</button>
+            <button class="btn" id="heroBtnDelivery">☁️ Cấu hình GitHub & Google Drive</button>
+            <button class="btn" id="heroBtnSkills">🧩 Xem Skills AI đã nhận diện</button>
           </div>
         </div>
       `;
       $("heroBtnNew").addEventListener("click", openCreateEpicModal);
-      $("heroBtnAuth").addEventListener("click", openAuthModal);
+      $("heroBtnDelivery").addEventListener("click", openDeliveryModal);
+      $("heroBtnSkills").addEventListener("click", openSkillsModal);
       return;
     }
 
@@ -221,14 +222,33 @@
     const tasks = ep.tasks || [];
     const doneCnt = tasks.filter((t) => t.status === "done" || t.status === "skipped").length;
 
+    let refPaths = [];
+    try {
+      refPaths = JSON.parse(ep.ref_paths_json || "[]");
+    } catch (_) {}
+
     let controlsHtml = "";
     if (ep.status === "running") {
-      controlsHtml += `<button class="btn btn-sm" data-ctrl="pause">⏸ Tạm dừng tự hành</button>`;
+      controlsHtml += `<button class="btn btn-sm" data-ctrl="pause">⏸ Tạm dừng</button>`;
     } else if (ep.status === "paused") {
-      controlsHtml += `<button class="btn btn-sm btn-success" data-ctrl="resume">▶ Tiếp tục chạy</button>`;
+      controlsHtml += `<button class="btn btn-sm btn-success" data-ctrl="resume">▶ Tiếp tục</button>`;
     } else if (ep.status === "blocked") {
       controlsHtml += `<button class="btn btn-sm btn-primary" data-ctrl="retry">↻ Thử lại Task bị chặn</button>`;
     }
+
+    if (ep.github_delivery_url) {
+      controlsHtml += `<a class="btn btn-sm btn-success" href="${escapeHtml(ep.github_delivery_url)}" target="_blank" rel="noopener">🐙 GitHub đã đẩy ↗</a>`;
+    }
+    if (ep.gdrive_delivery_url && ep.gdrive_delivery_url.startsWith("http")) {
+      controlsHtml += `<a class="btn btn-sm btn-success" href="${escapeHtml(ep.gdrive_delivery_url)}" target="_blank" rel="noopener">☁️ Mở Google Drive ↗</a>`;
+    }
+    controlsHtml += `<button class="btn btn-sm" id="btnManualDeliver">📤 Đẩy GitHub & Drive</button>`;
+
+    const refsHtml = refPaths.length
+      ? `<div class="ref-pill-list">
+           ${refPaths.map((p) => `<span class="ref-pill">📚 <code>${escapeHtml(p)}</code></span>`).join("")}
+         </div>`
+      : "";
 
     const errBanner = ep.error_message
       ? `<div class="alert-banner"><strong>Lưu ý hệ thống:</strong> ${escapeHtml(ep.error_message)}</div>`
@@ -251,18 +271,19 @@
           </div>
           <div class="epic-controls">
             ${controlsHtml}
-            <a class="btn btn-sm" href="${escapeHtml(lfBase)}/#/runs" target="_blank" rel="noopener">Xem Runs trên LoopForge ↗</a>
+            <a class="btn btn-sm" href="${escapeHtml(lfBase)}/#/runs" target="_blank" rel="noopener">Runs LoopForge ↗</a>
           </div>
         </div>
 
         <div class="goal-box"><strong>Đề bài gốc:</strong> ${escapeHtml(ep.goal_prompt)}</div>
+        ${refsHtml}
         ${errBanner}
 
         <div class="pipeline-strip">
-          <div class="pipe-step"><strong>Chặng 1: Architect</strong><span>Khảo sát code & lập phương án</span></div>
+          <div class="pipe-step"><strong>Chặng 1: Architect</strong><span>Đọc code + Tài liệu máy + Skills</span></div>
           <div class="pipe-step"><strong>Chặng 2: Implementer</strong><span>Viết code chuẩn & thêm Unit Test</span></div>
           <div class="pipe-step"><strong>Chặng 3: Hard Script Gate</strong><span>Build & Test tự động (Fail → Tự sửa)</span></div>
-          <div class="pipe-step"><strong>Chặng 4: Adversarial Review</strong><span>Kiểm định chéo, ghi Memory & Merge</span></div>
+          <div class="pipe-step"><strong>Chặng 4: Ship GitHub & Drive</strong><span>Review chéo, Merge & Bàn giao Cloud</span></div>
         </div>
       </div>
 
@@ -299,6 +320,26 @@
       });
     });
 
+    $("btnManualDeliver").addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Đang đẩy GitHub & Drive...";
+      try {
+        const res = await api(`/api/epics/${ep.id}/deliver`, {
+          method: "POST",
+          body: JSON.stringify({ pushGithub: true, uploadGdrive: true }),
+        });
+        state.selectedEpic = res.epic;
+        state.activeTab = "report";
+        renderMainPane();
+      } catch (err) {
+        alert("Lỗi bàn giao: " + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "📤 Đẩy GitHub & Drive";
+      }
+    });
+
     pane.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.activeTab = btn.getAttribute("data-tab");
@@ -319,11 +360,11 @@
   function renderDagTab(container, ep, lfBase) {
     const archHtml = ep.architecture_summary
       ? `<div class="arch-card">
-           <h3>🔍 Kết quả AI khảo sát kiến trúc Repository</h3>
+           <h3>🔍 Kết quả AI khảo sát kiến trúc Repository & Tài liệu tham khảo</h3>
            <div class="markdown-body">${renderMarkdown(ep.architecture_summary)}</div>
          </div>`
       : `<div class="arch-card">
-           <h3>⏳ AI đang đồng bộ mã nguồn và phân tích cấu trúc dự án để chia Task...</h3>
+           <h3>⏳ AI đang đọc mã nguồn, tài liệu tham khảo trên máy và phân tích cấu trúc để chia Task...</h3>
          </div>`;
 
     const tasks = ep.tasks || [];
@@ -341,9 +382,7 @@
         return `
           <div class="task-card ${escapeHtml(t.status)}">
             <div class="task-top">
-              <div>
-                <div class="task-title">Task #${t.seq_num}: ${escapeHtml(t.title)}</div>
-              </div>
+              <div class="task-title">Task #${t.seq_num}: ${escapeHtml(t.title)}</div>
               <div style="display:flex;align-items:center;gap:8px;">
                 ${runLink}
                 <span class="badge badge-${escapeHtml(t.status)}">${escapeHtml(statusLabel(t.status))}</span>
@@ -397,9 +436,34 @@
       )
       .join("");
 
+    const delivLinks = `
+      <div class="panel-card">
+        <h3>🚀 Trạng Thái Bàn Giao Lên GitHub & Google Drive</h3>
+        <div style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
+          <div>
+            🐙 <b>GitHub:</b> ${
+              ep.github_delivery_url
+                ? `<a href="${escapeHtml(ep.github_delivery_url)}" target="_blank" rel="noopener" style="color:#4ade80">${escapeHtml(ep.github_delivery_url)} ↗</a>`
+                : `<span style="color:var(--text-muted)">Sẽ tự động đẩy khi hoàn tất 100% (hoặc bấm "📤 Đẩy GitHub & Drive" ở trên).</span>`
+            }
+          </div>
+          <div>
+            ☁️ <b>Google Drive:</b> ${
+              ep.gdrive_delivery_url
+                ? ep.gdrive_delivery_url.startsWith("http")
+                  ? `<a href="${escapeHtml(ep.gdrive_delivery_url)}" target="_blank" rel="noopener" style="color:#38bdf8">${escapeHtml(ep.gdrive_delivery_url)} ↗</a>`
+                  : `<span class="code-inline">${escapeHtml(ep.gdrive_delivery_url)}</span>`
+                : `<span style="color:var(--text-muted)">Chưa có link tải lên (cấu hình tại nút "☁️ GitHub & Drive").</span>`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
     container.innerHTML = `
       <div class="split-grid">
         <div>
+          ${delivLinks}
           <div class="panel-card">
             <h3>📋 Báo Cáo Nghiệm Thu Tổng Kết Cuối Dự Án</h3>
             <div class="markdown-body">
@@ -445,7 +509,7 @@
           .join("")
       : `<div style="margin:auto;text-align:center;color:var(--text-muted);max-width:480px;">
            <h3>Hỏi bất kỳ điều gì về dự án này</h3>
-           <p>AI sẽ đọc trực tiếp mã nguồn thực tế đã được tạo ra, báo cáo nghiệm thu và sổ tay <code>docs/AI_PROJECT_MEMORY.md</code> để trả lời chính xác đến từng file, hàm, thanh ghi và kết quả test.</p>
+           <p>AI sẽ đọc trực tiếp mã nguồn thực tế, tài liệu tham khảo trên máy, báo cáo nghiệm thu và sổ tay <code>docs/AI_PROJECT_MEMORY.md</code> để trả lời chính xác.</p>
          </div>`;
 
     container.innerHTML = `
@@ -455,7 +519,7 @@
           <button class="qa-chip" data-q="Tóm tắt toàn bộ các file và hàm quan trọng đã được thêm hoặc sửa trong dự án này.">Các file & hàm đã sửa?</button>
           <button class="qa-chip" data-q="Các bài test kiểm chứng nào đã được chạy và kết quả cụ thể ra sao?">Kết quả kiểm thử?</button>
           <button class="qa-chip" data-q="Hướng dẫn chi tiết cách tôi build, nạp hoặc chạy thử tính năng vừa hoàn thành.">Hướng dẫn chạy & sử dụng?</button>
-          <button class="qa-chip" data-q="Còn điểm giới hạn hay rủi ro kỹ thuật nào tôi cần lưu ý khi đưa vào thực tế không?">Rủi ro / lưu ý thực tế?</button>
+          <button class="qa-chip" data-q="Đối chiếu với tài liệu tham khảo ban đầu, còn điểm nào cần lưu ý thực tế không?">Đối chiếu tài liệu gốc?</button>
         </div>
         <div class="qa-messages" id="qaMessagesBox">${msgHtml}</div>
         <div class="qa-input-bar">
@@ -472,9 +536,7 @@
       input.value = savedDraft;
       input.focus();
     }
-
-    const msgBox = $("qaMessagesBox");
-    msgBox.scrollTop = msgBox.scrollHeight;
+    $("qaMessagesBox").scrollTop = $("qaMessagesBox").scrollHeight;
 
     container.querySelectorAll(".qa-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
@@ -522,21 +584,125 @@
   }
 
   // ------------------------------------------------------------------
+  // Live Skills Modal (Claude Code & Antigravity)
+  // ------------------------------------------------------------------
+  async function openSkillsModal() {
+    $("skillsModal").classList.add("open");
+    await syncAndRenderSkills();
+  }
+
+  async function syncAndRenderSkills() {
+    $("skillsSyncSummary").textContent = "Đang quét thư mục ~/.claude/skills & ~/.gemini/.../skills trên cả Windows và WSL2...";
+    try {
+      const info = await api("/api/skills/sync", { method: "POST", body: "{}" });
+      state.skillsInfo = info;
+      $("skillCountBadge").textContent = String(info.total || 0);
+      const syncMsg = info.syncedFromWindows
+        ? `✓ Phát hiện ${info.total} Skills (đã tự động nối cầu ${info.syncedFromWindows} Skill từ Windows sang WSL2 CLI).`
+        : `✓ Đang kích hoạt ${info.total} Skills từ Claude Code & Antigravity.`;
+      $("skillsSyncSummary").textContent = syncMsg;
+
+      const list = info.skills || [];
+      if (!list.length) {
+        $("skillsListBox").innerHTML = `<div style="color:var(--text-muted);padding:16px;">Chưa tìm thấy Skill nào trong ~/.claude/skills hoặc ~/.gemini/skills.</div>`;
+        return;
+      }
+      $("skillsListBox").innerHTML = list
+        .map(
+          (s) => `
+          <div class="skill-card">
+            <div class="skill-card-top">
+              <strong style="font-size:13.5px;">🧩 ${escapeHtml(s.name)}</strong>
+              <span class="badge ${s.provider.includes("claude") ? "badge-running" : "badge-surveying"}">
+                ${escapeHtml(s.provider)} • ${escapeHtml(s.origin)}
+              </span>
+            </div>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">${escapeHtml(s.description || "(Không có mô tả)")}</div>
+            <div style="font-size:11px;color:var(--text-dim);word-break:break-all;"><code>${escapeHtml(s.path)}</code></div>
+          </div>
+        `
+        )
+        .join("");
+    } catch (err) {
+      $("skillsSyncSummary").textContent = "Lỗi quét Skills: " + err.message;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // GitHub & Google Drive Delivery Modal
+  // ------------------------------------------------------------------
+  function updateGdriveModeVisibility() {
+    const m = $("delivGdriveMode").value;
+    $("gdBoxAppsScript").classList.toggle("hidden", m !== "apps_script");
+    $("gdBoxLocal").classList.toggle("hidden", m !== "local_folder");
+    $("gdBoxOauth").classList.toggle("hidden", m !== "oauth_refresh");
+    $("gdBoxRclone").classList.toggle("hidden", m !== "rclone");
+  }
+
+  async function openDeliveryModal() {
+    $("delivFeedback").classList.add("hidden");
+    $("deliveryModal").classList.add("open");
+    try {
+      const cfg = await api("/api/delivery/settings");
+      state.deliverySettings = cfg;
+      $("delivGdriveMode").value = cfg.gdriveMode || "apps_script";
+      $("delivGdriveFolderId").value = cfg.gdriveFolderId || "";
+      $("delivWebappUrl").value = cfg.gdriveWebappUrl || "";
+      $("delivLocalDir").value = cfg.gdriveLocalDir || "";
+      $("delivRcloneRemote").value = cfg.gdriveRcloneRemote || "";
+      $("delivClientId").value = cfg.gdriveClientId || "";
+      $("appsScriptCodeBox").textContent = cfg.appsScriptTemplate || "";
+      updateGdriveModeVisibility();
+
+      const ghBox = $("githubStatusBox");
+      if (cfg.githubAccount && cfg.githubAccount.ok) {
+        ghBox.className = "info-banner ok";
+        ghBox.innerHTML = `✓ Đã kết nối sẵn tài khoản GitHub: <b>@${escapeHtml(cfg.githubAccount.login)}</b> (${escapeHtml(cfg.githubAccount.name)}). Khi dự án hoàn thành sẽ tự động đẩy lên GitHub của bạn!`;
+      } else {
+        ghBox.className = "info-banner";
+        ghBox.textContent = "Chưa phát hiện GitHub Token. Hãy dán Personal Access Token (ghp_...) vào ô bên dưới để tự động đẩy code.";
+      }
+    } catch (err) {
+      $("githubStatusBox").textContent = "Lỗi tải cấu hình: " + err.message;
+    }
+  }
+
+  async function saveDeliverySettings(showToast = true) {
+    const fb = $("delivFeedback");
+    fb.classList.add("hidden");
+    const payload = {
+      githubToken: $("delivGithubToken").value.trim(),
+      gdriveMode: $("delivGdriveMode").value,
+      gdriveFolderId: $("delivGdriveFolderId").value.trim(),
+      gdriveWebappUrl: $("delivWebappUrl").value.trim(),
+      gdriveWebappSecret: $("delivWebappSecret").value.trim(),
+      gdriveLocalDir: $("delivLocalDir").value.trim(),
+      gdriveRcloneRemote: $("delivRcloneRemote").value.trim(),
+      gdriveClientId: $("delivClientId").value.trim(),
+      gdriveClientSecret: $("delivClientSecret").value.trim(),
+      gdriveRefreshToken: $("delivRefreshToken").value.trim(),
+    };
+    const updated = await api("/api/delivery/settings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    state.deliverySettings = updated;
+    if (showToast) {
+      fb.className = "info-banner ok";
+      fb.textContent = "✓ Đã lưu cấu hình bàn giao tự động GitHub & Google Drive!";
+      fb.classList.remove("hidden");
+    }
+  }
+
+  // ------------------------------------------------------------------
   // Auth Modal
   // ------------------------------------------------------------------
   function setAuthMode(mode) {
     state.authMode = mode;
-    if (mode === "password") {
-      $("tabModePwd").classList.add("btn-primary");
-      $("tabModeToken").classList.remove("btn-primary");
-      $("boxAuthPwd").classList.remove("hidden");
-      $("boxAuthToken").classList.add("hidden");
-    } else {
-      $("tabModeToken").classList.add("btn-primary");
-      $("tabModePwd").classList.remove("btn-primary");
-      $("boxAuthToken").classList.remove("hidden");
-      $("boxAuthPwd").classList.add("hidden");
-    }
+    $("tabModePwd").classList.toggle("btn-primary", mode === "password");
+    $("tabModeToken").classList.toggle("btn-primary", mode !== "password");
+    $("boxAuthPwd").classList.toggle("hidden", mode !== "password");
+    $("boxAuthToken").classList.toggle("hidden", mode === "password");
   }
 
   function openAuthModal() {
@@ -579,7 +745,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Create Epic Modal
+  // Create Epic Modal + Zero-Upload Local Path Inspector
   // ------------------------------------------------------------------
   async function openCreateEpicModal() {
     if (!state.auth.authenticated) {
@@ -591,6 +757,7 @@
     }
 
     $("epicCreateError").classList.add("hidden");
+    $("refInspectResult").classList.add("hidden");
     $("epicModal").classList.add("open");
 
     try {
@@ -621,12 +788,41 @@
         return;
       }
       rSel.innerHTML = repos
-        .map((r) => `<option value="${escapeHtml(r.id)}" data-branch="${escapeHtml(r.defaultBranch || "main")}">${escapeHtml(r.name)} (${escapeHtml(r.url || "")})</option>`)
+        .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)} (${escapeHtml(r.url || r.cloneUrl || "")})</option>`)
         .join("");
-      const firstBranch = repos[0].defaultBranch || "main";
-      $("epicBranch").value = firstBranch;
-    } catch (err) {
+      $("epicBranch").value = repos[0].defaultBranch || "main";
+    } catch (_) {
       rSel.innerHTML = `<option value="">Lỗi tải repository</option>`;
+    }
+  }
+
+  async function inspectLocalRefPaths() {
+    const box = $("refInspectResult");
+    const raw = $("epicRefPaths").value.trim();
+    if (!raw) {
+      box.className = "info-banner";
+      box.textContent = "Bạn chưa nhập đường dẫn nào (có thể bỏ trống nếu chỉ dùng code trong Repo).";
+      box.classList.remove("hidden");
+      return;
+    }
+    try {
+      const res = await api("/api/fs/inspect", {
+        method: "POST",
+        body: JSON.stringify({ paths: raw }),
+      });
+      const lines = (res.items || []).map((it) => {
+        if (!it.exists) {
+          return `<div style="color:#fca5a5;">✕ <code>${escapeHtml(it.input)}</code> → ${escapeHtml(it.error)}</div>`;
+        }
+        return `<div style="color:#86efac;">✓ <b>${escapeHtml(it.kind === "directory" ? "Thư mục" : "File")}</b>: <code>${escapeHtml(it.resolved)}</code> — <b>${it.fileCount} file (${escapeHtml(it.sizeHuman)})</b>, đọc trực tiếp 0-upload!</div>`;
+      });
+      box.className = res.allValid ? "info-banner ok" : "alert-banner";
+      box.innerHTML = lines.join("");
+      box.classList.remove("hidden");
+    } catch (err) {
+      box.className = "alert-banner";
+      box.textContent = err.message;
+      box.classList.remove("hidden");
     }
   }
 
@@ -668,10 +864,17 @@
           targetBranch: $("epicBranch").value.trim() || "main",
           verifyCmd: $("epicVerifyCmd").value.trim(),
           cliEngine: $("epicEngine").value,
+          refPaths: $("epicRefPaths").value,
+          autoPushGithub: $("epicAutoGithub").checked,
+          githubTargetRepo: $("epicGithubTargetRepo").value.trim(),
+          githubPrivate: $("epicGithubPrivate").value === "true",
+          autoUploadGdrive: $("epicAutoGdrive").checked,
         }),
       });
       $("epicTitle").value = "";
       $("epicGoalPrompt").value = "";
+      $("epicRefPaths").value = "";
+      $("epicGithubTargetRepo").value = "";
       closeCreateEpicModal();
       state.selectedEpicId = created.id;
       state.activeTab = "dag";
@@ -686,7 +889,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Bootstrap & Polling
+  // Bootstrap & Events
   // ------------------------------------------------------------------
   function bindEvents() {
     $("btnOpenAuth").addEventListener("click", openAuthModal);
@@ -696,17 +899,79 @@
     $("tabModePwd").addEventListener("click", () => setAuthMode("password"));
     $("tabModeToken").addEventListener("click", () => setAuthMode("token"));
 
+    $("btnOpenSkills").addEventListener("click", openSkillsModal);
+    $("btnCloseSkills").addEventListener("click", () => $("skillsModal").classList.remove("open"));
+    $("btnRefreshSkills").addEventListener("click", syncAndRenderSkills);
+
+    $("btnOpenDelivery").addEventListener("click", openDeliveryModal);
+    $("btnCloseDelivery").addEventListener("click", () => $("deliveryModal").classList.remove("open"));
+    $("btnCancelDelivery").addEventListener("click", () => $("deliveryModal").classList.remove("open"));
+    $("delivGdriveMode").addEventListener("change", updateGdriveModeVisibility);
+    $("btnSaveDelivery").addEventListener("click", () => saveDeliverySettings(true));
+
+    $("btnCopyAppsScript").addEventListener("click", async () => {
+      const code = $("appsScriptCodeBox").textContent;
+      await navigator.clipboard.writeText(code);
+      $("btnCopyAppsScript").textContent = "✓ Đã Copy mã Script!";
+      setTimeout(() => ($("btnCopyAppsScript").textContent = "📋 Copy mã Google Apps Script"), 2000);
+    });
+
+    $("btnTestGithub").addEventListener("click", async () => {
+      const fb = $("delivFeedback");
+      fb.className = "info-banner";
+      fb.textContent = "Đang kiểm tra kết nối tới GitHub API...";
+      fb.classList.remove("hidden");
+      try {
+        await saveDeliverySettings(false);
+        const res = await api("/api/delivery/test", { method: "POST", body: JSON.stringify({ target: "github" }) });
+        if (res.ok) {
+          fb.className = "info-banner ok";
+          fb.innerHTML = `✓ Kết nối GitHub thành công với tài khoản <b>@${escapeHtml(res.login)}</b>!`;
+        } else {
+          fb.className = "alert-banner";
+          fb.textContent = "GitHub lỗi: " + res.error;
+        }
+      } catch (err) {
+        fb.className = "alert-banner";
+        fb.textContent = err.message;
+      }
+    });
+
+    $("btnTestGdrive").addEventListener("click", async () => {
+      const fb = $("delivFeedback");
+      fb.className = "info-banner";
+      fb.textContent = "Đang lưu cấu hình & tải file test lên Google Drive...";
+      fb.classList.remove("hidden");
+      try {
+        await saveDeliverySettings(false);
+        const res = await api("/api/delivery/test", { method: "POST", body: JSON.stringify({ target: "gdrive" }) });
+        if (res.ok) {
+          fb.className = "info-banner ok";
+          const linkPart = res.url && res.url.startsWith("http")
+            ? ` — <a href="${escapeHtml(res.url)}" target="_blank" rel="noopener" style="color:#fff;text-decoration:underline;">Mở thư mục trên Google Drive ↗</a>`
+            : ` (${escapeHtml(res.url || "")})`;
+          fb.innerHTML = `✓ Tải thử lên Google Drive thành công!${linkPart}`;
+        } else {
+          fb.className = "alert-banner";
+          fb.textContent = "Google Drive lỗi: " + res.error;
+        }
+      } catch (err) {
+        fb.className = "alert-banner";
+        fb.textContent = err.message;
+      }
+    });
+
     $("btnNewEpic").addEventListener("click", openCreateEpicModal);
     $("btnCloseEpic").addEventListener("click", closeCreateEpicModal);
     $("btnCancelEpic").addEventListener("click", closeCreateEpicModal);
     $("btnSubmitEpic").addEventListener("click", submitNewEpic);
+    $("btnInspectPaths").addEventListener("click", inspectLocalRefPaths);
     $("epicProjectSelect").addEventListener("change", (e) => loadReposForProject(e.target.value));
   }
 
   async function init() {
     bindEvents();
-    await refreshStatus();
-    await refreshEpics();
+    await Promise.all([refreshStatus(), refreshSkillsBadge(), refreshEpics()]);
     if (!state.auth.authenticated && state.auth.reachable) {
       openAuthModal();
     }

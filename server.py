@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 from autopilot_engine import AutopilotEngine
 from loop_templates import ensure_autopilot_workflow
 from loopforge_client import LoopForgeAPIError
+from skills_manager import inspect_reference_paths
 
 ROOT_DIR = Path(__file__).resolve().parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -84,6 +85,14 @@ class AutopilotHTTPHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"epics": self.engine.list_epics()})
                 return
 
+            if path == "/api/skills":
+                self._send_json(HTTPStatus.OK, self.engine.skills_mgr.sync_cross_os_skills())
+                return
+
+            if path == "/api/delivery/settings":
+                self._send_json(HTTPStatus.OK, self.engine.get_delivery_settings())
+                return
+
             m = re.fullmatch(r"/api/epics/([a-zA-Z0-9_-]+)", path)
             if m:
                 detail = self.engine.get_epic_detail(m.group(1))
@@ -136,8 +145,42 @@ class AutopilotHTTPHandler(BaseHTTPRequestHandler):
                     target_branch=str(body.get("targetBranch") or "main"),
                     verify_cmd=str(body.get("verifyCmd") or ""),
                     cli_engine=str(body.get("cliEngine") or "auto"),
+                    ref_paths=body.get("refPaths"),
+                    selected_skills=body.get("selectedSkills") if isinstance(body.get("selectedSkills"), list) else None,
+                    auto_push_github=bool(body.get("autoPushGithub", True)),
+                    github_target_repo=str(body.get("githubTargetRepo") or ""),
+                    github_private=bool(body.get("githubPrivate", True)),
+                    auto_upload_gdrive=bool(body.get("autoUploadGdrive", True)),
                 )
                 self._send_json(HTTPStatus.CREATED, created)
+                return
+
+            if path == "/api/skills/sync":
+                self._send_json(HTTPStatus.OK, self.engine.skills_mgr.sync_cross_os_skills())
+                return
+
+            if path == "/api/fs/inspect":
+                self._send_json(HTTPStatus.OK, inspect_reference_paths(body.get("paths")))
+                return
+
+            if path == "/api/delivery/settings":
+                self._send_json(HTTPStatus.OK, self.engine.save_delivery_settings(body))
+                return
+
+            if path == "/api/delivery/test":
+                target = str(body.get("target") or "").strip()
+                self._send_json(HTTPStatus.OK, self.engine.test_delivery(target))
+                return
+
+            m_deliv = re.fullmatch(r"/api/epics/([a-zA-Z0-9_-]+)/deliver", path)
+            if m_deliv:
+                res = self.engine.deliver_epic(
+                    m_deliv.group(1),
+                    push_github=bool(body.get("pushGithub", True)),
+                    upload_gdrive=bool(body.get("uploadGdrive", True)),
+                    quiet_if_unconfigured=False,
+                )
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             m_ctrl = re.fullmatch(r"/api/epics/([a-zA-Z0-9_-]+)/control", path)

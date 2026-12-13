@@ -28,8 +28,13 @@ flowchart LR
    * `4. Adversarial Reviewer`: Phiên AI độc lập kiểm định chéo `git diff`, đúc kết tri thức vào `docs/AI_PROJECT_MEMORY.md` và merge sạch lên nhánh đích.
 3. **Zero-Touch Auto-Advance & Circuit Breaker (Tự chuyển tiếp & Cầu dao an toàn):**
    Trình điều phối nền theo dõi LoopForge mỗi 8 giây. Ngay khi `Task k` hoàn tất, hệ thống tự trích xuất commit/kết quả để bàn giao ngữ cảnh sang `Task k+1` và chạy tiếp mà không cần con người can thiệp. Nếu một Task lỗi lặp lại quá ngưỡng tự phục hồi (`Self-Heal Rerun`), cầu dao an toàn sẽ tạm dừng Epic để bảo vệ mã nguồn.
-4. **Project Memory & Grounded Q&A (Bộ nhớ Tri thức & Hỏi đáp Nghiệm thu):**
-   Khi hoàn thành 100% các Task, hệ thống tự tổng hợp **Báo cáo Nghiệm thu Tổng kết** và mở khung chat **Hỏi Đáp Dự Án** truy vấn trực tiếp trên mã nguồn thật.
+4. **Project Memory, Auto-Delivery (GitHub + Google Drive) & Grounded Q&A:**
+   Khi hoàn thành 100% các Task, hệ thống tự tổng hợp **Báo cáo Nghiệm thu Tổng kết**, tự động đẩy code + báo cáo lên **GitHub**, đóng gói `.zip` tải lên **Google Drive** của bạn, và mở khung chat **Hỏi Đáp Dự Án** truy vấn trực tiếp trên mã nguồn thật.
+
+### 🆕 Điểm nổi bật bản v1.1
+* **🧩 Tự động Nhận diện & Đồng bộ Skills (Claude Code & Antigravity):** Quét trực tiếp `~/.claude/skills` và `~/.gemini/.../skills` trên cả Windows lẫn WSL2 (tự bắc cầu symlink sang WSL2 CLI mà không cần khởi động lại web).
+* **📚 Trỏ trực tiếp Tài liệu / Thư mục nặng trên máy (Zero-Upload):** Dán thẳng đường dẫn ổ cứng (`D:\Datasheets\...` hoặc `/home/...`), tự động dịch chéo đường dẫn Windows ↔ WSL2 và cấp quyền `--add-dir` để AI đọc tài liệu hàng GB ngay tại chỗ với 0 byte upload.
+* **🐙 + ☁️ Tự động Bàn giao GitHub & Google Drive:** Hỗ trợ đẩy tự động vào repo GitHub hiện có (hoặc tự tạo repo mới) và tải gói `.zip` + Báo cáo nghiệm thu lên Google Drive qua 4 chế độ (Google Apps Script 45 giây, Google Drive Desktop Folder, REST API OAuth2, hoặc `rclone`).
 
 ---
 
