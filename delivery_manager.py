@@ -463,7 +463,28 @@ def deliver_files_to_gdrive(
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
-                res = json.loads(raw)
+                try:
+                    res = json.loads(raw)
+                except json.JSONDecodeError:
+                    if "doPost" in raw:
+                        return {
+                            "ok": False,
+                            "error": (
+                                "Google báo 'Không tìm thấy hàm doPost': Bạn cần bấm Ctrl+A xóa SẠCH dòng "
+                                "'function myFunction() {' cũ trong Apps Script, dán lại mã, bấm Lưu (Ctrl+S) "
+                                "rồi chọn Triển khai -> Tùy chọn triển khai mới (New deployment) lấy link mới!"
+                            ),
+                        }
+                    if "accounts.google.com" in raw or "Sign in" in raw or "Đăng nhập" in raw:
+                        return {
+                            "ok": False,
+                            "error": (
+                                "Web App đang chặn quyền truy cập: Khi bấm Triển khai (Deploy), ở mục "
+                                "'Ai có quyền truy cập (Who has access)' bạn phải chọn 'Bất kỳ ai (Anyone)'."
+                            ),
+                        }
+                    snippet = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw)).strip()[:220]
+                    return {"ok": False, "error": f"Apps Script không trả về JSON: {snippet}"}
                 if not res.get("ok"):
                     return {"ok": False, "error": res.get("error") or "Apps Script trả về lỗi."}
                 return {
