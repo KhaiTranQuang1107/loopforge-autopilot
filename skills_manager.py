@@ -615,6 +615,14 @@ class SkillSyncManager:
     ) -> List[str]:
         """Upsert active Claude & Antigravity skills into LoopForge `PUT /api/skills` (`shared: true`)."""
         try:
+            projects = client.list_projects()
+            if not projects:
+                return []
+            # LoopForge requires an owning projectId even when shared=True across all projects
+            owner_pid = next(
+                (p["id"] for p in projects if p.get("id") and p.get("id") != "welcome"),
+                projects[0]["id"],
+            )
             existing_list = client.request("GET", "/api/skills")
             if not isinstance(existing_list, list):
                 existing_list = []
@@ -675,9 +683,11 @@ class SkillSyncManager:
                         pass
 
             provider_label = "Claude" if "claude" in sk["provider"] else "Antigravity"
+            skill_owner = existing_by_id.get(lf_id, {}).get("projectId") or owner_pid
             payload = {
                 "id": lf_id,
                 "name": sk["name"],
+                "projectId": skill_owner,
                 "shared": True,
                 "description": f"[{provider_label}] {sk.get('description') or sk['name']}"[:240],
                 "content": md_text,
