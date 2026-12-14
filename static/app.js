@@ -8,6 +8,8 @@
     selectedEpic: null,
     activeTab: "dag", // 'dag' | 'report' | 'qa'
     projects: [],
+    githubRepos: [],
+    inlineDrawerMode: "new_project", // 'new_project' | 'attach_repo'
     skillsInfo: { skills: [], total: 0 },
     skillFilter: "all",
     deliverySettings: null,
@@ -805,8 +807,14 @@
 
     $("epicCreateError").classList.add("hidden");
     $("refInspectResult").classList.add("hidden");
+    $("inlineProjRepoBox").classList.add("hidden");
+    $("inlineProjRepoToast").classList.add("hidden");
     $("epicModal").classList.add("open");
 
+    await reloadProjectsDropdown();
+  }
+
+  async function reloadProjectsDropdown(selectProjectId = "", selectRepoId = "") {
     try {
       const pData = await api("/api/loopforge/projects");
       state.projects = pData.projects || [];
@@ -814,8 +822,10 @@
       pSel.innerHTML = state.projects
         .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.key || p.id)})</option>`)
         .join("");
-      if (state.projects.length > 0) {
-        await loadReposForProject(state.projects[0].id);
+      const chosenPid = selectProjectId || (state.projects[0] && state.projects[0].id) || "";
+      if (chosenPid) {
+        pSel.value = chosenPid;
+        await loadReposForProject(chosenPid, selectRepoId);
       }
     } catch (err) {
       const errEl = $("epicCreateError");
@@ -824,22 +834,181 @@
     }
   }
 
-  async function loadReposForProject(projectId) {
+  async function loadReposForProject(projectId, selectRepoId = "") {
     const rSel = $("epicRepoSelect");
     rSel.innerHTML = `<option value="">Đang tải repository...</option>`;
     try {
       const rData = await api(`/api/loopforge/repositories?projectId=${encodeURIComponent(projectId)}`);
       const repos = rData.repositories || [];
       if (!repos.length) {
-        rSel.innerHTML = `<option value="">(Dự án này chưa gắn Repository trên LoopForge)</option>`;
+        rSel.innerHTML = `<option value="">(Dự án này chưa gắn Repo — Bấm '+ Gắn thêm Repo' ở trên)</option>`;
         return;
       }
       rSel.innerHTML = repos
-        .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)} (${escapeHtml(r.url || r.cloneUrl || "")})</option>`)
+        .map(
+          (r) =>
+            `<option value="${escapeHtml(r.id)}" data-branch="${escapeHtml(r.defaultBranch || "main")}">${escapeHtml(
+              r.name
+            )} (${escapeHtml(r.url || r.cloneUrl || "")})</option>`
+        )
         .join("");
-      $("epicBranch").value = repos[0].defaultBranch || "main";
+      if (selectRepoId) {
+        rSel.value = selectRepoId;
+      }
+      const selectedObj = repos.find((r) => r.id === rSel.value) || repos[0];
+      $("epicBranch").value = (selectedObj && selectedObj.defaultBranch) || "main";
     } catch (_) {
       rSel.innerHTML = `<option value="">Lỗi tải repository</option>`;
+    }
+  }
+
+  function updateRepoModeFields() {
+    const m = $("newLfRepoMode").value;
+    $("repoModeBoxExistingGh").classList.toggle("hidden", m !== "existing_github");
+    $("repoModeBoxCreateGh").classList.toggle("hidden", m !== "create_github");
+    $("repoModeBoxCustomUrl").classList.toggle("hidden", m !== "custom_url");
+  }
+
+  async function ensureGithubReposLoaded() {
+    const sel = $("newLfGithubSelect");
+    sel.innerHTML = `<option value="">⏳ Đang tải danh sách Repository từ GitHub của bạn...</option>`;
+    try {
+      const data = await api("/api/github/repos");
+      state.githubRepos = data.repositories || [];
+      if (!state.githubRepos.length) {
+        sel.innerHTML = `<option value="">(Không tìm thấy Repo GitHub hoặc chưa kết nối Token — hãy chọn chế độ 2 hoặc 3)</option>`;
+        return;
+      }
+      sel.innerHTML = state.githubRepos
+        .map(
+          (r) =>
+            `<option value="${escapeHtml(r.cloneUrl)}" data-name="${escapeHtml(r.name)}" data-branch="${escapeHtml(
+              r.defaultBranch || "main"
+            )}">${r.private ? "🔒" : "🌐"} ${escapeHtml(r.fullName)} (nhánh: ${escapeHtml(
+              r.defaultBranch || "main"
+            )})</option>`
+        )
+        .join("");
+    } catch (err) {
+      sel.innerHTML = `<option value="">Lỗi tải GitHub Repos: ${escapeHtml(err.message)}</option>`;
+    }
+  }
+
+  async function openInlineProjRepoDrawer(mode) {
+    state.inlineDrawerMode = mode;
+    $("inlineProjRepoToast").classList.add("hidden");
+    $("inlineProjRepoFeedback").classList.add("hidden");
+    $("inlineProjRepoBox").classList.remove("hidden");
+
+    if (mode === "new_project") {
+      $("inlineProjRepoTitle").textContent = "✨ Tạo Dự Án Mới & Gắn Repository trực tiếp lên LoopForge";
+      $("newProjFields").classList.remove("hidden");
+      $("btnSaveInlineProjRepo").textContent = "✨ Tạo Dự Án & Gắn Repo ngay";
+      $("newLfProjName").focus();
+    } else {
+      const pSel = $("epicProjectSelect");
+      const pText = pSel.options[pSel.selectedIndex] ? pSel.options[pSel.selectedIndex].text : pSel.value;
+      $("inlineProjRepoTitle").textContent = `🔗 Gắn thêm Repository vào dự án: ${pText}`;
+      $("newProjFields").classList.add("hidden");
+      $("btnSaveInlineProjRepo").textContent = "🔗 Gắn Repo vào Dự Án này";
+    }
+    updateRepoModeFields();
+    await ensureGithubReposLoaded();
+  }
+
+  async function saveInlineProjRepo() {
+    const fb = $("inlineProjRepoFeedback");
+    fb.classList.add("hidden");
+    const btn = $("btnSaveInlineProjRepo");
+    const origText = btn.textContent;
+
+    const repoMode = $("newLfRepoMode").value;
+    let repoUrl = "";
+    let repoName = "";
+    let defaultBranch = "main";
+    let newGithubPrivate = true;
+
+    if (repoMode === "existing_github") {
+      const ghSel = $("newLfGithubSelect");
+      const opt = ghSel.options[ghSel.selectedIndex];
+      repoUrl = ghSel.value;
+      repoName = opt ? opt.getAttribute("data-name") || "" : "";
+      defaultBranch = opt ? opt.getAttribute("data-branch") || "main" : "main";
+    } else if (repoMode === "create_github") {
+      repoName = $("newLfCreateGhName").value.trim() || $("newLfProjName").value.trim();
+      newGithubPrivate = $("newLfCreateGhPrivate").value === "true";
+    } else {
+      repoUrl = $("newLfCustomUrl").value.trim();
+      defaultBranch = $("newLfCustomBranch").value.trim() || "main";
+    }
+
+    btn.disabled = true;
+    btn.textContent = "⏳ Đang khởi tạo trên LoopForge...";
+
+    try {
+      if (state.inlineDrawerMode === "new_project") {
+        const projName = $("newLfProjName").value.trim();
+        if (!projName) {
+          throw new Error("Vui lòng nhập Tên Dự Án Mới.");
+        }
+        const res = await api("/api/loopforge/projects", {
+          method: "POST",
+          body: JSON.stringify({
+            name: projName,
+            description: $("newLfProjDesc").value.trim(),
+            repoMode,
+            repoUrl,
+            repoName,
+            defaultBranch,
+            newGithubPrivate,
+          }),
+        });
+        const newPid = (res.project && res.project.id) || "";
+        const newRid = (res.repository && res.repository.id) || "";
+        $("newLfProjName").value = "";
+        $("newLfProjDesc").value = "";
+        $("newLfCreateGhName").value = "";
+        $("newLfCustomUrl").value = "";
+        $("inlineProjRepoBox").classList.add("hidden");
+        await reloadProjectsDropdown(newPid, newRid);
+        await refreshStatus();
+
+        const toast = $("inlineProjRepoToast");
+        toast.textContent = `✓ Đã tạo dự án '${projName}' và gắn Repository '${(res.repository && res.repository.name) || ""}' lên LoopForge thành công!`;
+        toast.classList.remove("hidden");
+      } else {
+        const pid = $("epicProjectSelect").value;
+        if (!pid) {
+          throw new Error("Vui lòng chọn một Dự án trước khi gắn Repo.");
+        }
+        const createdRepo = await api("/api/loopforge/repositories", {
+          method: "POST",
+          body: JSON.stringify({
+            projectId: pid,
+            repoMode,
+            repoUrl,
+            repoName,
+            defaultBranch,
+            newGithubPrivate,
+            setAsDefault: true,
+          }),
+        });
+        $("newLfCreateGhName").value = "";
+        $("newLfCustomUrl").value = "";
+        $("inlineProjRepoBox").classList.add("hidden");
+        await loadReposForProject(pid, createdRepo.id || "");
+
+        const toast = $("inlineProjRepoToast");
+        toast.textContent = `✓ Đã gắn Repository '${createdRepo.name || ""}' làm mặc định cho dự án!`;
+        toast.classList.remove("hidden");
+      }
+    } catch (err) {
+      fb.className = "alert-banner";
+      fb.textContent = err.message;
+      fb.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
     }
   }
 
@@ -1022,6 +1191,19 @@
     $("btnSubmitEpic").addEventListener("click", submitNewEpic);
     $("btnInspectPaths").addEventListener("click", inspectLocalRefPaths);
     $("epicProjectSelect").addEventListener("change", (e) => loadReposForProject(e.target.value));
+    $("epicRepoSelect").addEventListener("change", (e) => {
+      const opt = e.target.options[e.target.selectedIndex];
+      if (opt && opt.getAttribute("data-branch")) {
+        $("epicBranch").value = opt.getAttribute("data-branch");
+      }
+    });
+
+    $("btnToggleNewProject").addEventListener("click", () => openInlineProjRepoDrawer("new_project"));
+    $("btnToggleAttachRepo").addEventListener("click", () => openInlineProjRepoDrawer("attach_repo"));
+    $("btnCloseInlineProjRepo").addEventListener("click", () => $("inlineProjRepoBox").classList.add("hidden"));
+    $("btnCancelInlineProjRepo").addEventListener("click", () => $("inlineProjRepoBox").classList.add("hidden"));
+    $("newLfRepoMode").addEventListener("change", updateRepoModeFields);
+    $("btnSaveInlineProjRepo").addEventListener("click", saveInlineProjRepo);
   }
 
   async function init() {

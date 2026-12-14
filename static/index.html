@@ -235,14 +235,92 @@
 
       <div class="form-row-2">
         <div class="form-group">
-          <label>Dự án trên LoopForge *</label>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label style="margin:0;">Dự án trên LoopForge *</label>
+            <button type="button" class="btn btn-sm" id="btnToggleNewProject" style="padding:2px 9px;font-size:11.5px;">+ Tạo Dự Án Mới</button>
+          </div>
           <select id="epicProjectSelect"></select>
         </div>
         <div class="form-group">
-          <label>Repository mã nguồn *</label>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label style="margin:0;">Repository mã nguồn *</label>
+            <button type="button" class="btn btn-sm" id="btnToggleAttachRepo" style="padding:2px 9px;font-size:11.5px;">+ Gắn thêm Repo</button>
+          </div>
           <select id="epicRepoSelect"></select>
         </div>
       </div>
+
+      <!-- Inline LoopForge Project + Repository Creator / Binder -->
+      <div id="inlineProjRepoBox" class="ref-box hidden" style="border-color:var(--accent);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <strong id="inlineProjRepoTitle" style="color:#c9c2ff;font-size:13.5px;">✨ Tạo Dự Án Mới & Gắn Repository trên LoopForge</strong>
+          <button type="button" class="btn btn-sm" id="btnCloseInlineProjRepo" style="padding:2px 8px;">✕</button>
+        </div>
+
+        <div id="newProjFields" class="form-row-2">
+          <div class="form-group">
+            <label>Tên Dự Án Mới trên LoopForge *</label>
+            <input type="text" id="newLfProjName" placeholder="VD: STM32_Servo_Controller" />
+          </div>
+          <div class="form-group">
+            <label>Mô tả dự án (Tùy chọn)</label>
+            <input type="text" id="newLfProjDesc" placeholder="Mô tả ngắn gọn phạm vi dự án" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Cách gắn Repository mã nguồn</label>
+          <select id="newLfRepoMode">
+            <option value="existing_github">1. Chọn từ danh sách Repo có sẵn trên GitHub của tôi</option>
+            <option value="create_github">2. Tự tạo mới 1 Repo trên GitHub của tôi (khởi tạo sẵn nhánh main) & gắn luôn</option>
+            <option value="custom_url">3. Dán đường link Git bất kỳ (GitHub / GitLab / SSH)</option>
+          </select>
+        </div>
+
+        <!-- Repo Mode 1: Pick from GitHub -->
+        <div id="repoModeBoxExistingGh" class="form-group">
+          <label>Chọn Repository từ tài khoản GitHub của bạn *</label>
+          <select id="newLfGithubSelect">
+            <option value="">Đang tải danh sách repo từ GitHub...</option>
+          </select>
+        </div>
+
+        <!-- Repo Mode 2: Auto-create new GitHub repo -->
+        <div id="repoModeBoxCreateGh" class="form-row-2 hidden">
+          <div class="form-group">
+            <label>Tên Repo mới sẽ tạo trên GitHub *</label>
+            <input type="text" id="newLfCreateGhName" placeholder="VD: stm32-servo-controller" />
+          </div>
+          <div class="form-group">
+            <label>Chế độ hiển thị trên GitHub</label>
+            <select id="newLfCreateGhPrivate">
+              <option value="true">🔒 Private (Riêng tư)</option>
+              <option value="false">🌐 Public (Công khai)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Repo Mode 3: Custom Git URL -->
+        <div id="repoModeBoxCustomUrl" class="form-row-2 hidden">
+          <div class="form-group">
+            <label>Đường dẫn Git Clone URL *</label>
+            <input type="text" id="newLfCustomUrl" placeholder="https://github.com/username/repo.git" />
+          </div>
+          <div class="form-group">
+            <label>Nhánh mặc định (Default Branch)</label>
+            <input type="text" id="newLfCustomBranch" value="main" />
+          </div>
+        </div>
+
+        <div id="inlineProjRepoFeedback" class="info-banner hidden" style="margin-bottom:10px;"></div>
+
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-sm" id="btnCancelInlineProjRepo">Đóng</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btnSaveInlineProjRepo">✨ Tạo & Gắn ngay vào LoopForge</button>
+        </div>
+      </div>
+
+      <div id="inlineProjRepoToast" class="info-banner ok hidden" style="margin-bottom:12px;"></div>
 
       <div class="form-group">
         <label>Tên ngắn của đợt phát triển (Tùy chọn)</label>

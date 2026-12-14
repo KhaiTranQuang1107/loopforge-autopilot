@@ -17,15 +17,18 @@ import sqlite3
 import subprocess
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from delivery_manager import (
     GOOGLE_APPS_SCRIPT_TEMPLATE,
+    create_initialized_github_repo,
     create_project_deliverable_bundle,
     deliver_files_to_gdrive,
     deliver_to_github,
+    list_user_github_repos,
     test_gdrive_connection,
     test_github_connection,
 )
@@ -498,6 +501,161 @@ class AutopilotEngine:
             except OSError:
                 pass
         return ""
+
+    # ------------------------------------------------------------------
+    # LoopForge Project & Repository Creation / Binding (Inline UX)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _ascii_slug(text: str, max_len: int = 44) -> str:
+        norm = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D"))
+        ascii_only = "".join(ch for ch in norm if not unicodedata.combining(ch))
+        slug = re.sub(r"[^a-zA-Z0-9-]+", "-", ascii_only.lower()).strip("-")
+        return slug[:max_len] or ("proj-" + uuid.uuid4().hex[:6])
+
+    @classmethod
+    def _derive_project_key(cls, name: str, slug: str) -> str:
+        parts = [p for p in slug.split("-") if p]
+        if len(parts) >= 2:
+            key = "".join(p[0].upper() for p in parts[:5])
+        else:
+            key = re.sub(r"[^A-Z0-9]", "", slug.upper())[:4]
+        return (key or "PRJ")[:6]
+
+    def list_github_repos(self) -> List[Dict[str, Any]]:
+        tok = self._get_setting("delivery_github_token", "")
+        try:
+            repos = list_user_github_repos(tok)
+            if repos:
+                return repos
+        except Exception:
+            pass
+        # Fallback to LoopForge's built-in GitHub credential endpoint if configured there
+        try:
+            res = self.client.request("GET", "/api/github/repositories?page=1")
+            raw_list = res.get("repositories") if isinstance(res, dict) else []
+            return [
+                {
+                    "name": str(r.get("full_name", "")).split("/")[-1],
+                    "fullName": r.get("full_name", ""),
+                    "cloneUrl": (r.get("html_url", "").rstrip("/") + ".git") if r.get("html_url") else "",
+                    "htmlUrl": r.get("html_url", ""),
+                    "defaultBranch": r.get("default_branch") or "main",
+                    "private": bool(r.get("private")),
+                }
+                for r in (raw_list or [])
+                if isinstance(r, dict) and r.get("html_url")
+            ]
+        except Exception:
+            return []
+
+    def attach_loopforge_repository(
+        self,
+        project_id: str,
+        repo_mode: str,
+        repo_url: str = "",
+        repo_name: str = "",
+        default_branch: str = "main",
+        new_github_private: bool = True,
+        set_as_default: bool = True,
+    ) -> Dict[str, Any]:
+        """Bind a repository to an existing LoopForge project (existing URL, GitHub picker, or newly created GitHub repo)."""
+        pid = project_id.strip()
+        if not pid:
+            raise ValueError("Cần chọn Project để gắn Repository.")
+
+        tok = self._get_setting("delivery_github_token", "")
+        branch = (default_branch or "main").strip()
+        final_url = repo_url.strip()
+        final_name = repo_name.strip()
+
+        if repo_mode == "create_github":
+            if not final_name:
+                raise ValueError("Vui lòng nhập tên Repository mới muốn tạo trên GitHub.")
+            created_gh = create_initialized_github_repo(
+                repo_name=final_name,
+                description=f"LoopForge Autopilot project repository ({pid})",
+                private=new_github_private,
+                explicit_token=tok,
+            )
+            final_url = created_gh["cloneUrl"]
+            final_name = created_gh["name"]
+            branch = created_gh.get("defaultBranch") or branch
+        else:
+            if not final_url:
+                raise ValueError("Vui lòng chọn hoặc nhập đường dẫn Git Repository.")
+            if not final_name:
+                tail = final_url.rstrip("/").split("/")[-1]
+                final_name = re.sub(r"\.git$", "", tail) or f"repo-{pid}"
+
+        created_repo = self.client.create_repository(
+            {
+                "projectId": pid,
+                "name": final_name,
+                "repoUrl": final_url,
+                "cloneUrl": final_url,
+                "defaultBranch": branch,
+            }
+        )
+        new_repo_id = str(created_repo.get("id") or "")
+
+        if set_as_default and new_repo_id:
+            try:
+                proj = self.client.get_project(pid)
+                if isinstance(proj, dict) and proj.get("id"):
+                    proj["defaultRepositoryId"] = new_repo_id
+                    self.client.upsert_project(proj)
+            except Exception:
+                pass
+
+        return created_repo
+
+    def create_loopforge_project_with_repo(
+        self,
+        name: str,
+        project_id: str = "",
+        project_key: str = "",
+        description: str = "",
+        repo_mode: str = "existing_github",
+        repo_url: str = "",
+        repo_name: str = "",
+        default_branch: str = "main",
+        new_github_private: bool = True,
+    ) -> Dict[str, Any]:
+        """Create a brand-new Project on LoopForge AND optionally bind/create its Repository in one shot."""
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Vui lòng nhập Tên dự án mới.")
+
+        existing_ids = {p.get("id") for p in self.client.list_projects()}
+        pid = self._ascii_slug(project_id.strip() or clean_name)
+        if pid in existing_ids:
+            pid = f"{pid[:36]}-{uuid.uuid4().hex[:4]}"
+        pkey = (project_key.strip().upper() or self._derive_project_key(clean_name, pid))[:8]
+
+        proj_payload = {
+            "id": pid,
+            "key": pkey,
+            "name": clean_name,
+            "description": description.strip(),
+            "color": "#6E59F7",
+        }
+        self.client.upsert_project(proj_payload)
+
+        bound_repo: Optional[Dict[str, Any]] = None
+        if repo_mode and repo_mode != "none":
+            fallback_repo_name = repo_name.strip() or clean_name
+            bound_repo = self.attach_loopforge_repository(
+                project_id=pid,
+                repo_mode=repo_mode,
+                repo_url=repo_url,
+                repo_name=fallback_repo_name if repo_mode == "create_github" else repo_name,
+                default_branch=default_branch,
+                new_github_private=new_github_private,
+                set_as_default=True,
+            )
+
+        refreshed_proj = self.client.get_project(pid)
+        return {"project": refreshed_proj, "repository": bound_repo}
 
     # ------------------------------------------------------------------
     # Mechanism 1: Create Epic -> Survey Codebase -> Decompose Task DAG

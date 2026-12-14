@@ -105,6 +105,13 @@ def make_mock_handler(mock: MockLoopForgeState):
             with mock.lock:
                 if p == "/api/projects":
                     self._send(200, mock.projects)
+                elif p.startswith("/api/projects/"):
+                    pid = p.split("/")[3]
+                    found = next((x for x in mock.projects if x["id"] == pid), None)
+                    if found:
+                        self._send(200, found)
+                    else:
+                        self._send(404, {"error": "project not found"})
                 elif p == "/api/repositories":
                     self._send(200, mock.repositories)
                 elif p == "/api/agents":
@@ -150,6 +157,13 @@ def make_mock_handler(mock: MockLoopForgeState):
                 elif p == "/api/issues":
                     mock.issues[body["id"]] = body
                     self._send(200, body)
+                elif p == "/api/projects":
+                    idx = next((i for i, x in enumerate(mock.projects) if x["id"] == body["id"]), -1)
+                    if idx >= 0:
+                        mock.projects[idx] = body
+                    else:
+                        mock.projects.append(body)
+                    self._send(200, body)
                 else:
                     self._send(404, {"error": p})
 
@@ -193,6 +207,18 @@ def make_mock_handler(mock: MockLoopForgeState):
                     iid = p.split("/")[3]
                     mock.comments.setdefault(iid, []).append(body.get("body", ""))
                     self._send(200, {"ok": True})
+                elif p == "/api/repositories":
+                    rid = body.get("id") or f"repo-{len(mock.repositories) + 1}"
+                    repo_obj = {
+                        "id": rid,
+                        "projectId": body["projectId"],
+                        "name": body["name"],
+                        "cloneUrl": body.get("cloneUrl") or body.get("repoUrl") or "",
+                        "url": body.get("repoUrl") or body.get("cloneUrl") or "",
+                        "defaultBranch": body.get("defaultBranch") or "main",
+                    }
+                    mock.repositories.append(repo_obj)
+                    self._send(200, repo_obj)
                 else:
                     self._send(404, {"error": p})
 
@@ -510,6 +536,29 @@ class AutopilotEndToEndTest(unittest.TestCase):
         uploaded_files = list(drive_sync_dir.rglob("*"))
         self.assertTrue(any(f.suffix == ".zip" for f in uploaded_files))
         self.assertTrue(any(f.name.endswith("BAO_CAO_NGHIEM_THU.md") for f in uploaded_files))
+
+    def test_create_loopforge_project_and_attach_repository(self) -> None:
+        engine = AutopilotEngine(
+            data_dir=Path(self.tmpdir.name) / "proj_test",
+            loopforge_url=self.lf_url,
+            poll_interval_sec=60.0,
+        )
+        self.engine = engine
+        engine.configure_auth(self.lf_url, mode="token", token="afp_test_token_123")
+
+        res = engine.create_loopforge_project_with_repo(
+            name="Điều khiển Servo 6 Bậc",
+            description="Dự án điều khiển robot 6 trục",
+            repo_mode="custom_url",
+            repo_url="https://github.com/example/servo-6dof.git",
+            default_branch="main",
+        )
+        proj = res["project"]
+        repo = res["repository"]
+        self.assertEqual(proj["id"], "dieu-khien-servo-6-bac")
+        self.assertEqual(proj["key"], "DKS6B")
+        self.assertEqual(repo["name"], "servo-6dof")
+        self.assertEqual(proj["defaultRepositoryId"], repo["id"])
 
 
 if __name__ == "__main__":

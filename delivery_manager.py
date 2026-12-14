@@ -163,6 +163,78 @@ def test_github_connection(explicit_token: str = "") -> Dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+def list_user_github_repos(explicit_token: str = "") -> List[Dict[str, Any]]:
+    """Return up to 100 recent GitHub repositories accessible to the authenticated user."""
+    tok = discover_host_github_token(explicit_token)
+    if not tok:
+        return []
+    req = urllib.request.Request(
+        "https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member",
+        method="GET",
+        headers={
+            "Authorization": f"Bearer {tok}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "loopforge-autopilot-delivery",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        items = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not isinstance(items, list):
+        return []
+    return [
+        {
+            "name": r.get("name", ""),
+            "fullName": r.get("full_name", ""),
+            "cloneUrl": r.get("clone_url", ""),
+            "htmlUrl": r.get("html_url", ""),
+            "defaultBranch": r.get("default_branch") or "main",
+            "private": bool(r.get("private")),
+        }
+        for r in items
+        if isinstance(r, dict) and r.get("clone_url")
+    ]
+
+
+def create_initialized_github_repo(
+    repo_name: str,
+    description: str = "",
+    private: bool = True,
+    explicit_token: str = "",
+) -> Dict[str, Any]:
+    """Create (or fetch existing) GitHub repository initialized with a `main` branch (`auto_init=True`)."""
+    tok = discover_host_github_token(explicit_token)
+    if not tok:
+        raise ValueError("Chưa cấu hình GitHub Token để tạo repository mới trên GitHub.")
+    clean_name = _slugify(repo_name)
+    user = _github_api("GET", "/user", tok)
+    login = user["login"]
+    try:
+        rinfo = _github_api("GET", f"/repos/{login}/{clean_name}", tok)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        rinfo = _github_api(
+            "POST",
+            "/user/repos",
+            tok,
+            {
+                "name": clean_name,
+                "description": (description or f"Created via LoopForge Autopilot: {clean_name}")[:240],
+                "private": bool(private),
+                "auto_init": True,
+            },
+        )
+    return {
+        "name": rinfo.get("name") or clean_name,
+        "fullName": rinfo.get("full_name") or f"{login}/{clean_name}",
+        "cloneUrl": rinfo.get("clone_url") or f"https://github.com/{login}/{clean_name}.git",
+        "htmlUrl": rinfo.get("html_url") or f"https://github.com/{login}/{clean_name}",
+        "defaultBranch": rinfo.get("default_branch") or "main",
+        "private": bool(rinfo.get("private", private)),
+    }
+
+
 def create_project_deliverable_bundle(
     out_dir: Path,
     epic: Dict[str, Any],

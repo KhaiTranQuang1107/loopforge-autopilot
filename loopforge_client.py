@@ -191,12 +191,18 @@ class LoopForgeClient:
     def get_project(self, project_id: str) -> Dict[str, Any]:
         return self.request("GET", f"/api/projects/{urllib.parse.quote(project_id)}")
 
+    def upsert_project(self, project: Dict[str, Any]) -> Dict[str, Any]:
+        return self.request("PUT", "/api/projects", body=project)
+
     def list_repositories(self, project_id: str = "") -> List[Dict[str, Any]]:
         res = self.request("GET", "/api/repositories")
         repos = res if isinstance(res, list) else []
         if project_id:
             repos = [r for r in repos if r.get("projectId") == project_id]
         return repos
+
+    def create_repository(self, repo: Dict[str, Any]) -> Dict[str, Any]:
+        return self.request("POST", "/api/repositories", body=repo)
 
     def list_workflows(self, project_id: str = "") -> List[Dict[str, Any]]:
         res = self.request("GET", "/api/workflows")

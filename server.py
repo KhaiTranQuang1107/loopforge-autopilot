@@ -81,6 +81,10 @@ class AutopilotHTTPHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"repositories": repos})
                 return
 
+            if path == "/api/github/repos":
+                self._send_json(HTTPStatus.OK, {"repositories": self.engine.list_github_repos()})
+                return
+
             if path == "/api/epics":
                 self._send_json(HTTPStatus.OK, {"epics": self.engine.list_epics()})
                 return
@@ -141,6 +145,34 @@ class AutopilotHTTPHandler(BaseHTTPRequestHandler):
                 branch = str(body.get("targetBranch") or "main").strip()
                 info = ensure_autopilot_workflow(self.engine.client, pid, target_branch=branch)
                 self._send_json(HTTPStatus.OK, info)
+                return
+
+            if path == "/api/loopforge/projects":
+                created_proj = self.engine.create_loopforge_project_with_repo(
+                    name=str(body.get("name") or ""),
+                    project_id=str(body.get("projectId") or ""),
+                    project_key=str(body.get("projectKey") or ""),
+                    description=str(body.get("description") or ""),
+                    repo_mode=str(body.get("repoMode") or "existing_github"),
+                    repo_url=str(body.get("repoUrl") or ""),
+                    repo_name=str(body.get("repoName") or ""),
+                    default_branch=str(body.get("defaultBranch") or "main"),
+                    new_github_private=bool(body.get("newGithubPrivate", True)),
+                )
+                self._send_json(HTTPStatus.CREATED, created_proj)
+                return
+
+            if path == "/api/loopforge/repositories":
+                created_repo = self.engine.attach_loopforge_repository(
+                    project_id=str(body.get("projectId") or ""),
+                    repo_mode=str(body.get("repoMode") or "existing_github"),
+                    repo_url=str(body.get("repoUrl") or ""),
+                    repo_name=str(body.get("repoName") or ""),
+                    default_branch=str(body.get("defaultBranch") or "main"),
+                    new_github_private=bool(body.get("newGithubPrivate", True)),
+                    set_as_default=bool(body.get("setAsDefault", True)),
+                )
+                self._send_json(HTTPStatus.CREATED, created_repo)
                 return
 
             if path == "/api/epics":
