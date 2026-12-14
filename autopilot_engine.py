@@ -355,27 +355,32 @@ class AutopilotEngine:
                 errors.append(f"{cli_name}: not installed")
                 continue
             if cli_name == "claude":
+                # Pass prompt via stdin so variadic --add-dir / --allowedTools never swallow it
+                # and large repository snapshots never hit Linux MAX_ARG_STRLEN (128 KB).
                 cmd = [
                     bin_path,
                     "-p",
                     "--allowedTools",
-                    "Read Glob Grep",
+                    "Read,Glob,Grep",
                     *dir_flags,
-                    prompt,
                 ]
+                stdin_payload: Optional[str] = prompt
             else:
-                # Keep skill & slash-command expansion enabled on Antigravity CLI!
+                # In agy (pflag), -p/--print takes the prompt directly as its flag argument,
+                # so place --mode and --add-dir BEFORE -p <prompt>.
                 cmd = [
                     bin_path,
-                    "-p",
                     "--mode",
                     "plan",
                     *dir_flags,
+                    "-p",
                     prompt,
                 ]
+                stdin_payload = None
             try:
                 proc = subprocess.run(
                     cmd,
+                    input=stdin_payload,
                     cwd=work_dir,
                     env=env,
                     capture_output=True,
@@ -389,7 +394,13 @@ class AutopilotEngine:
                 if dir_flags and "add-dir" in (proc.stderr or ""):
                     fallback_cmd = [x for x in cmd if x != "--add-dir" and x not in (extra_dirs or [])]
                     proc2 = subprocess.run(
-                        fallback_cmd, cwd=work_dir, env=env, capture_output=True, text=True, timeout=420
+                        fallback_cmd,
+                        input=stdin_payload,
+                        cwd=work_dir,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=420,
                     )
                     out2 = (proc2.stdout or "").strip()
                     if proc2.returncode == 0 and out2:
@@ -1508,6 +1519,24 @@ class AutopilotEngine:
                 self._conn.commit()
             self.log_event(epic_id, "Đã tạm dừng điều phối tự động theo yêu cầu người dùng.")
         elif action in ("resume", "retry"):
+            existing_tasks = self._list_tasks(epic_id)
+            if not existing_tasks:
+                # Epic failed during initial survey/decomposition before tasks were created -> re-run decomposer!
+                with self._db_lock:
+                    self._conn.execute(
+                        "UPDATE epics SET status = 'surveying', error_message = '', updated_at = ? WHERE id = ?",
+                        (_now_iso(), epic_id),
+                    )
+                    self._conn.commit()
+                self.log_event(epic_id, "Khởi chạy lại bước khảo sát codebase & tách cây Task DAG...")
+                threading.Thread(
+                    target=self._decompose_epic_worker,
+                    args=(epic_id,),
+                    name=f"decompose-retry-{epic_id}",
+                    daemon=True,
+                ).start()
+                return self.get_epic_detail(epic_id)
+
             with self._db_lock:
                 if action == "retry":
                     self._conn.execute(
