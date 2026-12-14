@@ -94,7 +94,7 @@ class AutopilotEngine:
         except OSError:
             pass
 
-        self.client = LoopForgeClient(loopforge_url)
+        self.client = LoopForgeClient(loopforge_url, cookie_file=self.data_dir / "loopforge_cookies.txt")
         self.skills_mgr = SkillSyncManager()
         self.poll_interval_sec = poll_interval_sec
         self._custom_llm_runner = llm_runner
@@ -234,10 +234,17 @@ class AutopilotEngine:
             login = self._get_setting("auth_login", "")
             pwd = self._get_setting("auth_password", "")
             if login and pwd:
-                try:
-                    self.client.configure_password(base_url, login, pwd)
-                except Exception:
-                    self.client.base_url = base_url
+                self.client.base_url = base_url.rstrip("/")
+                self.client._rebuild_opener()
+                self.client._login = login
+                self.client._password = pwd
+                # Reuse persisted session cookie first to avoid hitting /api/auth/password rate limit!
+                st = self.client.auth_status()
+                if not st.get("authenticated"):
+                    try:
+                        self.client.configure_password(base_url, login, pwd)
+                    except Exception:
+                        pass
 
     def configure_auth(
         self,

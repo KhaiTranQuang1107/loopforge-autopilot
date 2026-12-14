@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import http.cookiejar
 import json
+import os
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
@@ -28,14 +30,35 @@ class LoopForgeAPIError(RuntimeError):
 class LoopForgeClient:
     """Official REST API client for a self-hosted LoopForge instance."""
 
-    def __init__(self, base_url: str = "http://127.0.0.1:8090") -> None:
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8090",
+        cookie_file: Optional[Path] = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self._token: str = ""
         self._login: str = ""
         self._password: str = ""
         self._lock = threading.RLock()
-        self._cookie_jar = http.cookiejar.CookieJar()
+        self._cookie_file = cookie_file
+        if cookie_file is not None:
+            self._cookie_jar: http.cookiejar.CookieJar = http.cookiejar.MozillaCookieJar(str(cookie_file))
+            if cookie_file.exists():
+                try:
+                    self._cookie_jar.load(ignore_discard=True, ignore_expires=True)
+                except Exception:
+                    pass
+        else:
+            self._cookie_jar = http.cookiejar.CookieJar()
         self._rebuild_opener()
+
+    def _save_cookies(self) -> None:
+        if self._cookie_file is not None and isinstance(self._cookie_jar, http.cookiejar.MozillaCookieJar):
+            try:
+                self._cookie_jar.save(ignore_discard=True, ignore_expires=True)
+                os.chmod(self._cookie_file, 0o600)
+            except Exception:
+                pass
 
     def _rebuild_opener(self) -> None:
         host = urllib.parse.urlparse(self.base_url).hostname or ""
@@ -80,6 +103,7 @@ class LoopForgeClient:
         try:
             with self._opener.open(req, timeout=15) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
+                self._save_cookies()
                 return json.loads(raw) if raw.strip() else {"ok": True}
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")

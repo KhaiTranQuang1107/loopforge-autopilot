@@ -524,6 +524,7 @@ class SkillSyncManager:
         self,
         pull_cloud: bool = False,
         loopforge_client: Any = None,
+        push_to_loopforge: bool = True,
     ) -> Dict[str, Any]:
         """Perform full 3-way Skill Sync:
         1. Pull newly uploaded skills from Claude.ai Cloud (`claude -p` claim sync) if requested or pending.
@@ -579,10 +580,12 @@ class SkillSyncManager:
                     except OSError:
                         pass
 
-        # Push active skills into LoopForge (:8090) Capability Assets if authenticated
+        # Push or check active skills in LoopForge (:8090) Capability Assets if authenticated
         lf_synced: List[str] = []
         if loopforge_client is not None:
-            lf_synced = self.sync_skills_to_loopforge(skills, loopforge_client)
+            lf_synced = self.sync_skills_to_loopforge(
+                skills, loopforge_client, write_missing=push_to_loopforge
+            )
 
         lf_set = set(lf_synced)
         for sk in skills:
@@ -604,8 +607,22 @@ class SkillSyncManager:
             "loopForgeSkillNames": lf_synced,
         }
 
-    def sync_skills_to_loopforge(self, skills: List[Dict[str, Any]], client: Any) -> List[str]:
+    def sync_skills_to_loopforge(
+        self,
+        skills: List[Dict[str, Any]],
+        client: Any,
+        write_missing: bool = True,
+    ) -> List[str]:
         """Upsert active Claude & Antigravity skills into LoopForge `PUT /api/skills` (`shared: true`)."""
+        try:
+            existing_list = client.request("GET", "/api/skills")
+            if not isinstance(existing_list, list):
+                existing_list = []
+        except Exception:
+            # Not authenticated or LoopForge offline -> stop immediately without hammering auth
+            return []
+
+        existing_by_id = {str(item.get("id")): item for item in existing_list if isinstance(item, dict)}
         synced_names: List[str] = []
         text_exts = {".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".yaml", ".yml"}
 
@@ -620,9 +637,20 @@ class SkillSyncManager:
                 continue
             lf_id = f"sk-{slug}"
 
+            if lf_id in existing_by_id and not write_missing:
+                synced_names.append(sk["name"])
+                continue
+
             try:
                 md_text = skill_md.read_text(encoding="utf-8", errors="replace")
             except OSError:
+                continue
+
+            # Skip redundant PUT if already stored with identical SKILL.md content
+            if lf_id in existing_by_id and existing_by_id[lf_id].get("content") == md_text:
+                synced_names.append(sk["name"])
+                continue
+            if not write_missing:
                 continue
 
             files_map: Dict[str, str] = {"SKILL.md": md_text}

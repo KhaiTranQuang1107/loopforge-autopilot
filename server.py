@@ -89,7 +89,9 @@ class AutopilotHTTPHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     HTTPStatus.OK,
                     self.engine.skills_mgr.sync_cross_os_skills(
-                        pull_cloud=False, loopforge_client=self.engine.client
+                        pull_cloud=False,
+                        loopforge_client=self.engine.client,
+                        push_to_loopforge=True,
                     ),
                 )
                 return
