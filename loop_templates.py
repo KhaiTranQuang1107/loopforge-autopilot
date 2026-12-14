@@ -151,6 +151,7 @@ def ensure_autopilot_workflow(
     target_branch: str = "main",
     preferred_planner_exec: str = "",
     preferred_coder_exec: str = "",
+    bound_skill_ids: List[str] | None = None,
 ) -> Dict[str, Any]:
     """Create or update the zero-human-gate Autonomous-Verified-Delivery LOOP in LoopForge."""
     slug = _slug(project_id)
@@ -162,6 +163,13 @@ def ensure_autopilot_workflow(
     existing_agents = client.list_agents(project_id)
     existing_wfs = client.list_workflows(project_id)
     executors = client.list_executors()
+    if bound_skill_ids is None:
+        lf_skills = client.list_skills(project_id)
+        bound_skill_ids = [
+            s["id"]
+            for s in lf_skills
+            if s.get("id") and (s.get("shared") or s.get("projectId") == project_id)
+        ][:20]
 
     planner_exec, coder_exec = _pick_executors(
         existing_agents, executors, preferred_planner_exec, preferred_coder_exec
@@ -197,7 +205,7 @@ def ensure_autopilot_workflow(
             "Do NOT leave open questions for a human — make clean engineering decisions consistent with the codebase."
         ),
         "rules": [],
-        "skills": [],
+        "skills": list(bound_skill_ids or []),
         "mcpServers": [],
         "loop": {
             "enabled": True,
@@ -238,7 +246,7 @@ def ensure_autopilot_workflow(
             "failures BEFORE finishing your turn."
         ),
         "rules": [],
-        "skills": [],
+        "skills": list(bound_skill_ids or []),
         "mcpServers": [],
         "loop": {
             "enabled": True,
@@ -285,7 +293,7 @@ def ensure_autopilot_workflow(
             "- Finally, write `APPROVED` into `.autopilot/review_verdict.txt`."
         ),
         "rules": [],
-        "skills": [],
+        "skills": list(bound_skill_ids or []),
         "mcpServers": [],
         "loop": {
             "enabled": False,

@@ -47,6 +47,7 @@ class MockLoopForgeState:
             {"id": "claude-code", "kind": "cli"},
             {"id": "agy-cli", "kind": "cli"},
         ]
+        self.skills: Dict[str, Dict[str, Any]] = {}
         self.agents: Dict[str, Dict[str, Any]] = {}
         self.workflows: Dict[str, Dict[str, Any]] = {
             "wf-existing": {
@@ -108,6 +109,8 @@ def make_mock_handler(mock: MockLoopForgeState):
                     self._send(200, mock.repositories)
                 elif p == "/api/agents":
                     self._send(200, list(mock.agents.values()))
+                elif p == "/api/skills":
+                    self._send(200, list(mock.skills.values()))
                 elif p == "/api/workflows":
                     self._send(200, list(mock.workflows.values()))
                 elif p.startswith("/api/workflows/"):
@@ -137,6 +140,9 @@ def make_mock_handler(mock: MockLoopForgeState):
             with mock.lock:
                 if p == "/api/agents":
                     mock.agents[body["id"]] = body
+                    self._send(200, body)
+                elif p == "/api/skills":
+                    mock.skills[body["id"]] = body
                     self._send(200, body)
                 elif p == "/api/workflows":
                     mock.workflows[body["id"]] = body

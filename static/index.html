@@ -96,12 +96,18 @@
         <button class="btn btn-sm" id="btnCloseSkills">✕</button>
       </div>
       <p style="margin:0 0 12px;color:var(--text-muted);font-size:13px;">
-        Mỗi khi bạn cài thêm Skill mới cho <b>Claude Code</b> (<code>~/.claude/skills</code>) hoặc <b>Antigravity</b> (<code>~/.gemini/.../skills</code>) trên <b>cả Windows lẫn WSL2</b>, Autopilot tự động quét trực tiếp và đồng bộ cầu nối để các Agent sử dụng ngay mà không cần khởi động lại web.
+        Tự động liên kết 3 chiều: <b>Tài khoản Claude.ai Cloud (My Uploads)</b> ↔ <b>Claude Code & Antigravity CLI</b> ↔ <b>LoopForge (:8090 → Capability assets → Skills)</b>. Khi bạn tải thêm Skill mới lên Claude.ai hoặc cài trên máy, bấm nút đồng bộ bên dưới là toàn bộ Agent nhận diện ngay!
       </p>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <div id="skillsSyncSummary" style="font-size:12.5px;color:#86efac;"></div>
-        <button class="btn btn-sm btn-primary" id="btnRefreshSkills">🔄 Quét & Đồng bộ lại ngay</button>
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+        <div class="mode-switch" style="margin:0;" id="skillFilterBar">
+          <button type="button" class="btn btn-sm btn-primary" data-skf="all">Tất cả</button>
+          <button type="button" class="btn btn-sm" data-skf="claude">Claude (Của bạn & Cloud)</button>
+          <button type="button" class="btn btn-sm" data-skf="antigravity">Antigravity</button>
+          <button type="button" class="btn btn-sm" data-skf="loopforge">Đã đẩy sang LoopForge (:8090)</button>
+        </div>
+        <button class="btn btn-sm btn-primary" id="btnRefreshSkills">🔄 Kéo Skills mới từ Claude.ai & Đồng bộ</button>
       </div>
+      <div id="skillsSyncSummary" class="info-banner ok" style="margin-bottom:12px;"></div>
       <div id="skillsListBox" class="skills-grid"></div>
     </div>
   </div>

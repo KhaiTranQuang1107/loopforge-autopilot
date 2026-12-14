@@ -8,7 +8,8 @@
     selectedEpic: null,
     activeTab: "dag", // 'dag' | 'report' | 'qa'
     projects: [],
-    skillsInfo: { skills: [], total: 0, syncedFromWindows: 0 },
+    skillsInfo: { skills: [], total: 0 },
+    skillFilter: "all",
     deliverySettings: null,
     qaSending: false,
   };
@@ -584,47 +585,93 @@
   }
 
   // ------------------------------------------------------------------
-  // Live Skills Modal (Claude Code & Antigravity)
+  // Live Skills Modal (Claude.ai Cloud + Claude Code + Antigravity + LoopForge)
   // ------------------------------------------------------------------
-  async function openSkillsModal() {
-    $("skillsModal").classList.add("open");
-    await syncAndRenderSkills();
+  function providerLabel(prov) {
+    const map = {
+      "claude-custom": "★ Claude của bạn (My Uploads)",
+      "claude-official": "Claude Official",
+      "claude-cloud": "Claude Cloud",
+      "claude-plugin": "Claude Plugin",
+      "claude-command": "Claude Command",
+      claude: "Claude Local",
+      "antigravity-plugin": "Antigravity Plugin",
+      "antigravity-builtin": "Antigravity Builtin",
+      antigravity: "Antigravity",
+    };
+    return map[prov] || prov;
   }
 
-  async function syncAndRenderSkills() {
-    $("skillsSyncSummary").textContent = "Đang quét thư mục ~/.claude/skills & ~/.gemini/.../skills trên cả Windows và WSL2...";
-    try {
-      const info = await api("/api/skills/sync", { method: "POST", body: "{}" });
-      state.skillsInfo = info;
-      $("skillCountBadge").textContent = String(info.total || 0);
-      const syncMsg = info.syncedFromWindows
-        ? `✓ Phát hiện ${info.total} Skills (đã tự động nối cầu ${info.syncedFromWindows} Skill từ Windows sang WSL2 CLI).`
-        : `✓ Đang kích hoạt ${info.total} Skills từ Claude Code & Antigravity.`;
-      $("skillsSyncSummary").textContent = syncMsg;
+  function renderSkillsGrid() {
+    const info = state.skillsInfo || {};
+    const all = info.skills || [];
+    const flt = state.skillFilter || "all";
+    const list = all.filter((s) => {
+      if (flt === "claude") return String(s.provider || "").includes("claude");
+      if (flt === "antigravity") return String(s.provider || "").includes("antigravity");
+      if (flt === "loopforge") return Boolean(s.syncedLoopForge);
+      return true;
+    });
 
-      const list = info.skills || [];
-      if (!list.length) {
-        $("skillsListBox").innerHTML = `<div style="color:var(--text-muted);padding:16px;">Chưa tìm thấy Skill nào trong ~/.claude/skills hoặc ~/.gemini/skills.</div>`;
-        return;
-      }
-      $("skillsListBox").innerHTML = list
-        .map(
-          (s) => `
-          <div class="skill-card">
+    if (!list.length) {
+      $("skillsListBox").innerHTML = `<div style="color:var(--text-muted);padding:16px;">Không có Skill nào trong bộ lọc này.</div>`;
+      return;
+    }
+
+    $("skillsListBox").innerHTML = list
+      .map((s) => {
+        const isCustom = s.provider === "claude-custom";
+        const badgeCls = isCustom
+          ? "badge-completed"
+          : String(s.provider).includes("claude")
+          ? "badge-running"
+          : "badge-surveying";
+        const lfTag = s.syncedLoopForge
+          ? `<span class="badge badge-done" style="font-size:10.5px;">✓ Đã gắn vào LoopForge :8090</span>`
+          : "";
+        return `
+          <div class="skill-card" style="${isCustom ? "border-color:var(--green);" : ""}">
             <div class="skill-card-top">
               <strong style="font-size:13.5px;">🧩 ${escapeHtml(s.name)}</strong>
-              <span class="badge ${s.provider.includes("claude") ? "badge-running" : "badge-surveying"}">
-                ${escapeHtml(s.provider)} • ${escapeHtml(s.origin)}
-              </span>
+              <span class="badge ${badgeCls}">${escapeHtml(providerLabel(s.provider))}</span>
             </div>
-            <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">${escapeHtml(s.description || "(Không có mô tả)")}</div>
-            <div style="font-size:11px;color:var(--text-dim);word-break:break-all;"><code>${escapeHtml(s.path)}</code></div>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">${escapeHtml(s.description || "(Không có mô tả)")}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${lfTag}
+              <span style="font-size:10.5px;color:var(--text-dim);word-break:break-all;"><code>${escapeHtml(s.origin)}</code></span>
+            </div>
           </div>
-        `
-        )
-        .join("");
+        `;
+      })
+      .join("");
+  }
+
+  async function openSkillsModal() {
+    $("skillsModal").classList.add("open");
+    await syncAndRenderSkills(false);
+  }
+
+  async function syncAndRenderSkills(pullCloud = true) {
+    const btn = $("btnRefreshSkills");
+    btn.disabled = true;
+    $("skillsSyncSummary").textContent = pullCloud
+      ? "⏳ Đang kết nối Claude.ai kéo Skills đám mây mới nhất về máy & đồng bộ sang LoopForge (:8090)..."
+      : "⏳ Đang đọc danh sách Skills Claude & Antigravity và đồng bộ sang LoopForge (:8090)...";
+    try {
+      const info = await api(pullCloud ? "/api/skills/sync" : "/api/skills", {
+        method: pullCloud ? "POST" : "GET",
+        ...(pullCloud ? { body: JSON.stringify({ pullCloud: true }) } : {}),
+      });
+      state.skillsInfo = info;
+      $("skillCountBadge").textContent = String(info.total || 0);
+      $("skillsSyncSummary").textContent =
+        `✓ Đã liên kết ${info.total || 0} Skills (${info.claudeCount || 0} từ Claude, ${info.antigravityCount || 0} từ Antigravity) — ` +
+        `Đã đẩy trực tiếp ${info.syncedToLoopForge || 0} Skills chuyên môn vào LoopForge (:8090 → Capability assets → Skills)!`;
+      renderSkillsGrid();
     } catch (err) {
       $("skillsSyncSummary").textContent = "Lỗi quét Skills: " + err.message;
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -901,7 +948,15 @@
 
     $("btnOpenSkills").addEventListener("click", openSkillsModal);
     $("btnCloseSkills").addEventListener("click", () => $("skillsModal").classList.remove("open"));
-    $("btnRefreshSkills").addEventListener("click", syncAndRenderSkills);
+    $("btnRefreshSkills").addEventListener("click", () => syncAndRenderSkills(true));
+    document.querySelectorAll("#skillFilterBar [data-skf]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.skillFilter = b.getAttribute("data-skf");
+        document.querySelectorAll("#skillFilterBar [data-skf]").forEach((x) => x.classList.remove("btn-primary"));
+        b.classList.add("btn-primary");
+        renderSkillsGrid();
+      });
+    });
 
     $("btnOpenDelivery").addEventListener("click", openDeliveryModal);
     $("btnCloseDelivery").addEventListener("click", () => $("deliveryModal").classList.remove("open"));

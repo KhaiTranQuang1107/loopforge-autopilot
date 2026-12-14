@@ -104,7 +104,7 @@ class AutopilotEngine:
         self._init_schema()
         self._restore_saved_auth()
         try:
-            self.skills_mgr.sync_cross_os_skills()
+            self.skills_mgr.sync_cross_os_skills(pull_cloud=False, loopforge_client=self.client)
         except Exception:
             pass
 
@@ -596,6 +596,12 @@ class AutopilotEngine:
             if not epic:
                 return
 
+            # 0. Sync Claude.ai / local / Windows skills into CLI & LoopForge BEFORE building workflow
+            try:
+                self.skills_mgr.sync_cross_os_skills(pull_cloud=False, loopforge_client=self.client)
+            except Exception:
+                pass
+
             # 1. Install / ensure zero-human-gate Autonomous-Verified-Delivery LOOP
             wf_info = ensure_autopilot_workflow(
                 self.client,
@@ -611,11 +617,7 @@ class AutopilotEngine:
                 f"Đã cài đặt & xuất bản LOOP tự hành '{wf_id}' (Planner/Reviewer={wf_info['plannerExecutor']}, Coder={wf_info['coderExecutor']}).",
             )
 
-            # 2. Sync skills, repository mirror & zero-upload reference documents
-            try:
-                self.skills_mgr.sync_cross_os_skills()
-            except Exception:
-                pass
+            # 2. Sync repository mirror & zero-upload reference documents
             repo_dir = self._sync_repo_mirror(epic_id, epic["repo_url"], epic["target_branch"])
             snapshot = self._collect_repo_snapshot(repo_dir)
 

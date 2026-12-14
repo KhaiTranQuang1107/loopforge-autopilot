@@ -205,6 +205,17 @@ class LoopForgeClient:
     def upsert_agent(self, agent: Dict[str, Any]) -> Dict[str, Any]:
         return self.request("PUT", "/api/agents", body=agent)
 
+    def list_skills(self, project_id: str = "") -> List[Dict[str, Any]]:
+        try:
+            q = f"?projectId={urllib.parse.quote(project_id)}" if project_id else ""
+            res = self.request("GET", f"/api/skills{q}")
+            return res if isinstance(res, list) else []
+        except LoopForgeAPIError:
+            return []
+
+    def upsert_skill(self, skill: Dict[str, Any]) -> Dict[str, Any]:
+        return self.request("PUT", "/api/skills", body=skill)
+
     def list_executors(self) -> List[Dict[str, Any]]:
         try:
             res = self.request("GET", "/api/executors")

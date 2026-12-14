@@ -10,10 +10,12 @@ Handles:
 """
 from __future__ import annotations
 
+import json
 import os
 import platform
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -302,40 +304,56 @@ def _parse_skill_frontmatter(skill_md: Path) -> Tuple[str, str]:
 
 
 class SkillSyncManager:
-    """Discovers and bridges Claude Code & Antigravity skills across Linux/WSL2 and Windows."""
+    """Discovers and bridges Claude.ai Cloud, Claude Code, Antigravity & LoopForge skills."""
 
-    # Builtin IDE-only skills that are not relevant to external software engineering repos
+    # Builtin IDE-only skills not relevant to autonomous repository coding runs
     _SKIP_BUILTIN = {"swarm_monitor", "swarm_pane", "ui-plugin-navigation", "conversations"}
+    _CLAUDE_GUI_ONLY = {"computer-use", "chrome-browser", "built-in-browser", "morning", "import-memory"}
 
-    def _candidate_roots(self) -> List[Tuple[str, str, Path]]:
-        """Return list of (provider, origin_os, directory_path) roots to scan."""
-        roots: List[Tuple[str, str, Path]] = []
-        home = Path.home()
+    @staticmethod
+    def _find_claude_bin() -> Optional[str]:
+        found = shutil.which("claude")
+        if found:
+            return found
+        cand = Path.home() / ".local" / "bin" / "claude"
+        return str(cand) if cand.exists() else None
+
+    def _has_pending_claude_cloud_claims(self) -> bool:
+        synced_root = Path.home() / ".claude" / "skills" / "synced"
+        if not synced_root.exists():
+            return False
+        for mf in synced_root.rglob("manifest.json"):
+            try:
+                data = json.loads(mf.read_text(encoding="utf-8", errors="replace"))
+                if data.get("pendingClaims"):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def pull_claude_cloud_skills(self, force: bool = False) -> bool:
+        """Trigger Claude Code CLI to download newly uploaded skills from claude.ai into ~/.claude/skills/synced."""
+        if not force and not self._has_pending_claude_cloud_claims():
+            return False
+        claude_bin = self._find_claude_bin()
+        if not claude_bin:
+            return False
+        try:
+            subprocess.run(
+                [claude_bin, "-p", "--tools", "", "OK"],
+                capture_output=True,
+                text=True,
+                timeout=35,
+            )
+            return True
+        except Exception:
+            return False
+
+    def _candidate_homes(self) -> List[Tuple[str, Path]]:
+        homes: List[Tuple[str, Path]] = []
         local_os = "wsl" if is_wsl() else ("windows" if os.name == "nt" else "linux")
+        homes.append((local_os, Path.home()))
 
-        def add_home_roots(h: Path, os_tag: str) -> None:
-            # Claude Code skills & custom commands
-            roots.append(("claude", os_tag, h / ".claude" / "skills"))
-            roots.append(("claude", os_tag, h / ".claude" / "commands"))
-            # Antigravity user skills, CLI skills & plugin skills
-            roots.append(("antigravity", os_tag, h / ".gemini" / "skills"))
-            roots.append(("antigravity", os_tag, h / ".gemini" / "antigravity" / "skills"))
-            roots.append(("antigravity", os_tag, h / ".gemini" / "antigravity-cli" / "skills"))
-            plug_root = h / ".gemini" / "config" / "plugins"
-            if plug_root.exists():
-                try:
-                    for pdir in sorted(plug_root.iterdir()):
-                        if (pdir / "skills").exists():
-                            roots.append(("antigravity-plugin", os_tag, pdir / "skills"))
-                except OSError:
-                    pass
-            builtin_root = h / ".gemini" / "antigravity" / "builtin" / "skills"
-            if builtin_root.exists():
-                roots.append(("antigravity-builtin", os_tag, builtin_root))
-
-        add_home_roots(home, local_os)
-
-        # When running inside WSL2, also scan mounted Windows user profiles (/mnt/c/Users/*)
         if is_wsl() and Path("/mnt/c/Users").exists():
             skip_users = {"All Users", "Default", "Default User", "Public", "desktop.ini"}
             try:
@@ -343,152 +361,307 @@ class SkillSyncManager:
                     if udir.name in skip_users or not udir.is_dir():
                         continue
                     if (udir / ".claude").exists() or (udir / ".gemini").exists():
-                        add_home_roots(udir, f"windows:{udir.name}")
+                        homes.append((f"windows:{udir.name}", udir))
             except OSError:
                 pass
-
-        return roots
+        return homes
 
     def discover_skills(self) -> List[Dict[str, Any]]:
-        """Scan all Claude & Antigravity skill directories live (zero caching lag)."""
+        """Scan Claude.ai synced cloud skills, local Claude skills/plugins, and Antigravity skills live."""
         skills: List[Dict[str, Any]] = []
-        seen_ids = set()
+        seen_real_dirs = set()
+        seen_names = set()
 
-        for provider, os_tag, root in self._candidate_roots():
-            if not root.exists() or not root.is_dir():
-                continue
-
-            # Ignore our own auto-synced mirror folder to prevent duplicate listing
-            if root.name == "_autopilot_win_sync":
-                continue
-
+        def record(
+            skill_md: Path,
+            provider: str,
+            os_tag: str,
+            priority: int,
+            override_desc: str = "",
+            is_builtin: bool = False,
+            sync_to_agents: bool = True,
+        ) -> None:
             try:
-                entries = sorted(root.iterdir())
+                real_key = str(skill_md.resolve())
             except OSError:
-                continue
+                real_key = str(skill_md)
+            if real_key in seen_real_dirs:
+                return
+            name, parsed_desc = _parse_skill_frontmatter(skill_md)
+            desc = (override_desc or parsed_desc or "").strip()[:260]
+            if is_builtin and name in self._SKIP_BUILTIN:
+                return
+            if name in seen_names and (is_builtin or provider == "claude-cloud"):
+                return
 
-            for entry in entries:
-                if entry.name.startswith(".") or entry.name == "_autopilot_win_sync":
-                    continue
+            seen_real_dirs.add(real_key)
+            seen_names.add(name)
+            skills.append(
+                {
+                    "id": f"{provider}:{name}",
+                    "name": name,
+                    "provider": provider,
+                    "origin": os_tag,
+                    "path": str(skill_md),
+                    "dir": str(skill_md.parent),
+                    "description": desc,
+                    "priority": priority,
+                    "isBuiltin": is_builtin,
+                    "syncToAgents": sync_to_agents,
+                }
+            )
 
-                if entry.is_dir():
-                    skill_md = entry / "SKILL.md"
-                    if not skill_md.exists():
-                        # Check 1 level deeper (e.g. synced/<skill>/SKILL.md)
-                        try:
-                            for sub in sorted(entry.iterdir()):
-                                if sub.is_dir() and (sub / "SKILL.md").exists():
-                                    self._append_skill(skills, seen_ids, provider, os_tag, sub / "SKILL.md")
-                        except OSError:
-                            pass
+        for os_tag, h in self._candidate_homes():
+            # 1. Claude.ai Cloud-Synced Skills (~/.claude/skills/synced/<bucket_uuid>/<skill>/SKILL.md)
+            synced_root = h / ".claude" / "skills" / "synced"
+            if synced_root.exists():
+                for bucket in sorted(synced_root.iterdir()):
+                    if not bucket.is_dir() or bucket.name.startswith("."):
                         continue
-                    self._append_skill(skills, seen_ids, provider, os_tag, skill_md)
-                elif entry.is_file() and entry.suffix.lower() == ".md" and root.name == "commands":
-                    name = entry.stem
-                    sid = f"{provider}:{name}"
-                    if sid not in seen_ids:
-                        seen_ids.add(sid)
-                        _, desc = _parse_skill_frontmatter(entry)
-                        skills.append(
-                            {
-                                "id": sid,
-                                "name": name,
-                                "provider": provider,
-                                "origin": os_tag,
-                                "path": str(entry),
-                                "dir": str(entry.parent),
-                                "description": desc or f"Claude slash command /{name}",
-                                "isBuiltin": False,
-                            }
-                        )
+                    manifest_meta: Dict[str, Dict[str, Any]] = {}
+                    mf_path = bucket / "manifest.json"
+                    if mf_path.exists():
+                        try:
+                            mf_obj = json.loads(mf_path.read_text(encoding="utf-8", errors="replace"))
+                            for item in mf_obj.get("skills") or []:
+                                if isinstance(item, dict) and item.get("name"):
+                                    manifest_meta[str(item["name"])] = item
+                        except Exception:
+                            pass
 
+                    for sdir in sorted(bucket.iterdir()):
+                        if not sdir.is_dir() or sdir.name.startswith("."):
+                            continue
+                        smd = sdir / "SKILL.md"
+                        if not smd.exists():
+                            continue
+                        meta = manifest_meta.get(sdir.name, {})
+                        src_kind = str(meta.get("source") or "")
+                        mdesc = str(meta.get("description") or "")
+                        if src_kind == "plugin":
+                            # Custom skills uploaded directly by the user onto Claude.ai ("My Uploads")!
+                            record(smd, "claude-custom", os_tag, 1, mdesc, is_builtin=False, sync_to_agents=True)
+                        elif src_kind == "anthropic":
+                            # Official Anthropic document skills (pdf, docx, xlsx, pptx)
+                            record(smd, "claude-official", os_tag, 2, mdesc, is_builtin=False, sync_to_agents=True)
+                        else:
+                            gui_only = sdir.name in self._CLAUDE_GUI_ONLY
+                            record(
+                                smd,
+                                "claude-cloud",
+                                os_tag,
+                                4 if not gui_only else 6,
+                                mdesc,
+                                is_builtin=gui_only,
+                                sync_to_agents=not gui_only,
+                            )
+
+            # 2. Local Claude user skills (~/.claude/skills/<name>/SKILL.md) & commands
+            claude_skills_dir = h / ".claude" / "skills"
+            if claude_skills_dir.exists():
+                for entry in sorted(claude_skills_dir.iterdir()):
+                    if entry.name.startswith(".") or entry.name == "synced":
+                        continue
+                    if entry.is_dir() and (entry / "SKILL.md").exists():
+                        # Skip if this is just our symlink pointing back to an already-recorded skill
+                        record(entry / "SKILL.md", "claude", os_tag, 2, is_builtin=False, sync_to_agents=True)
+
+            claude_cmds_dir = h / ".claude" / "commands"
+            if claude_cmds_dir.exists():
+                for entry in sorted(claude_cmds_dir.glob("*.md")):
+                    record(entry, "claude-command", os_tag, 2, is_builtin=False, sync_to_agents=True)
+
+            # 3. Installed Claude Code Plugins (~/.claude/plugins/installed_plugins.json)
+            inst_json = h / ".claude" / "plugins" / "installed_plugins.json"
+            if inst_json.exists():
+                try:
+                    p_obj = json.loads(inst_json.read_text(encoding="utf-8", errors="replace"))
+                    plugins_map = p_obj.get("plugins") if isinstance(p_obj, dict) else {}
+                    if isinstance(plugins_map, dict):
+                        for _, p_entries in plugins_map.items():
+                            items = p_entries if isinstance(p_entries, list) else [p_entries]
+                            for pit in items:
+                                ipath = Path(str((pit or {}).get("installPath") or ""))
+                                if (ipath / "skills").exists():
+                                    for smd in sorted((ipath / "skills").rglob("SKILL.md")):
+                                        record(smd, "claude-plugin", os_tag, 2, is_builtin=False, sync_to_agents=True)
+                except Exception:
+                    pass
+
+            # 4. Antigravity User & Plugin Skills (~/.gemini/...)
+            for ag_root, prov, prio, b_flag in [
+                (h / ".gemini" / "antigravity" / "skills", "antigravity", 2, False),
+                (h / ".gemini" / "antigravity-cli" / "skills", "antigravity", 2, False),
+                (h / ".gemini" / "skills", "antigravity", 3, False),
+            ]:
+                if ag_root.exists():
+                    for entry in sorted(ag_root.iterdir()):
+                        if entry.is_dir() and not entry.name.startswith(".") and (entry / "SKILL.md").exists():
+                            record(entry / "SKILL.md", prov, os_tag, prio, is_builtin=b_flag, sync_to_agents=not b_flag)
+
+            plug_root = h / ".gemini" / "config" / "plugins"
+            if plug_root.exists():
+                try:
+                    for pdir in sorted(plug_root.iterdir()):
+                        sroot = pdir / "skills"
+                        if sroot.exists():
+                            for entry in sorted(sroot.iterdir()):
+                                if entry.is_dir() and (entry / "SKILL.md").exists():
+                                    record(entry / "SKILL.md", "antigravity-plugin", os_tag, 2, is_builtin=False, sync_to_agents=True)
+                except OSError:
+                    pass
+
+            builtin_root = h / ".gemini" / "antigravity" / "builtin" / "skills"
+            if builtin_root.exists():
+                for entry in sorted(builtin_root.iterdir()):
+                    if entry.is_dir() and (entry / "SKILL.md").exists():
+                        record(entry / "SKILL.md", "antigravity-builtin", os_tag, 5, is_builtin=True, sync_to_agents=False)
+
+        skills.sort(key=lambda s: (s.get("priority", 9), s["name"]))
         return skills
 
-    def _append_skill(
+    def sync_cross_os_skills(
         self,
-        skills: List[Dict[str, Any]],
-        seen_ids: set,
-        provider: str,
-        os_tag: str,
-        skill_md: Path,
-    ) -> None:
-        name, desc = _parse_skill_frontmatter(skill_md)
-        if provider == "antigravity-builtin" and name in self._SKIP_BUILTIN:
-            return
-        base_group = "claude" if "claude" in provider else "antigravity"
-        sid = f"{base_group}:{name}"
-        if sid in seen_ids:
-            return
-        seen_ids.add(sid)
-        skills.append(
-            {
-                "id": sid,
-                "name": name,
-                "provider": provider,
-                "origin": os_tag,
-                "path": str(skill_md),
-                "dir": str(skill_md.parent),
-                "description": desc,
-                "isBuiltin": provider == "antigravity-builtin",
-            }
-        )
-
-    def sync_cross_os_skills(self) -> Dict[str, Any]:
-        """Bridge Windows-installed user/plugin skills into WSL2 ~/.claude/skills & ~/.gemini/skills.
-
-        Ensures `claude` and `agy` running inside WSL2 (including LoopForge's host runner!)
-        automatically load custom skills installed by the user on Windows without manual copying.
+        pull_cloud: bool = False,
+        loopforge_client: Any = None,
+    ) -> Dict[str, Any]:
+        """Perform full 3-way Skill Sync:
+        1. Pull newly uploaded skills from Claude.ai Cloud (`claude -p` claim sync) if requested or pending.
+        2. Bridge skills bi-directionally across Windows <-> WSL2 `~/.claude/skills` & `~/.gemini/skills`
+           so BOTH `claude` CLI and `agy` CLI load every user skill natively.
+        3. Push active user/Claude/Antigravity skills into LoopForge (`PUT /api/skills`, `shared: true`)
+           so LoopForge's `Capability assets -> Skills` UI and Roles receive them automatically!
         """
+        pulled_cloud = self.pull_claude_cloud_skills(force=pull_cloud)
         skills = self.discover_skills()
-        synced_count = 0
-        synced_names: List[str] = []
 
-        if is_wsl():
-            home = Path.home()
-            claude_sync_dir = home / ".claude" / "skills"
-            gemini_sync_dir = home / ".gemini" / "skills"
-            claude_sync_dir.mkdir(parents=True, exist_ok=True)
-            gemini_sync_dir.mkdir(parents=True, exist_ok=True)
+        bridged_names: List[str] = []
+        home = Path.home()
+        claude_top_dir = home / ".claude" / "skills"
+        gemini_top_dir = home / ".gemini" / "skills"
+        try:
+            claude_top_dir.mkdir(parents=True, exist_ok=True)
+            gemini_top_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
 
-            for sk in skills:
-                if sk.get("isBuiltin"):
-                    continue
-                if not str(sk.get("origin", "")).startswith("windows:"):
-                    continue
-                src_dir = Path(sk["dir"])
-                if not src_dir.exists() or not (src_dir / "SKILL.md").exists():
-                    continue
-                safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "-", sk["name"]).strip("-")
-                if not safe_name:
-                    continue
+        # Bridge every active non-builtin skill into BOTH ~/.claude/skills/<name> and ~/.gemini/skills/<name>
+        for sk in skills:
+            if not sk.get("syncToAgents"):
+                continue
+            src_dir = Path(sk["dir"])
+            if not src_dir.exists() or not (src_dir / "SKILL.md").exists():
+                continue
+            safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "-", sk["name"]).strip("-")
+            if not safe_name or safe_name == "synced":
+                continue
 
-                targets = [claude_sync_dir / safe_name, gemini_sync_dir / safe_name]
-                for dst in targets:
+            for target_root in (claude_top_dir, gemini_top_dir):
+                dst = target_root / safe_name
+                try:
+                    if dst.exists() and dst.resolve() == src_dir.resolve():
+                        continue
+                except OSError:
+                    pass
+                try:
+                    if dst.is_symlink() or not dst.exists():
+                        if dst.is_symlink():
+                            dst.unlink()
+                        dst.symlink_to(src_dir, target_is_directory=True)
+                        if sk["name"] not in bridged_names:
+                            bridged_names.append(sk["name"])
+                except OSError:
                     try:
-                        if dst.is_symlink() or not dst.exists():
-                            if dst.is_symlink():
-                                dst.unlink()
-                            dst.symlink_to(src_dir, target_is_directory=True)
-                            if sk["name"] not in synced_names:
-                                synced_names.append(sk["name"])
-                                synced_count += 1
+                        if not dst.exists():
+                            shutil.copytree(src_dir, dst)
+                            if sk["name"] not in bridged_names:
+                                bridged_names.append(sk["name"])
                     except OSError:
-                        # Fallback copy if symlink unsupported
-                        try:
-                            if not dst.exists():
-                                shutil.copytree(src_dir, dst)
-                                if sk["name"] not in synced_names:
-                                    synced_names.append(sk["name"])
-                                    synced_count += 1
-                        except OSError:
-                            pass
+                        pass
+
+        # Push active skills into LoopForge (:8090) Capability Assets if authenticated
+        lf_synced: List[str] = []
+        if loopforge_client is not None:
+            lf_synced = self.sync_skills_to_loopforge(skills, loopforge_client)
+
+        lf_set = set(lf_synced)
+        for sk in skills:
+            sk["bridgedCli"] = bool(sk.get("syncToAgents"))
+            sk["syncedLoopForge"] = sk["name"] in lf_set
+
+        claude_count = sum(1 for s in skills if "claude" in s["provider"])
+        agy_count = sum(1 for s in skills if "antigravity" in s["provider"])
 
         return {
             "skills": skills,
             "total": len(skills),
-            "syncedFromWindows": synced_count,
-            "syncedNames": synced_names,
+            "claudeCount": claude_count,
+            "antigravityCount": agy_count,
+            "pulledFromClaudeCloud": pulled_cloud,
+            "bridgedCount": len(bridged_names),
+            "bridgedNames": bridged_names,
+            "syncedToLoopForge": len(lf_synced),
+            "loopForgeSkillNames": lf_synced,
         }
+
+    def sync_skills_to_loopforge(self, skills: List[Dict[str, Any]], client: Any) -> List[str]:
+        """Upsert active Claude & Antigravity skills into LoopForge `PUT /api/skills` (`shared: true`)."""
+        synced_names: List[str] = []
+        text_exts = {".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".yaml", ".yml"}
+
+        for sk in skills:
+            if not sk.get("syncToAgents"):
+                continue
+            skill_md = Path(sk["path"])
+            if not skill_md.exists():
+                continue
+            slug = re.sub(r"[^a-zA-Z0-9-]+", "-", sk["name"].strip().lower()).strip("-")[:40]
+            if not slug:
+                continue
+            lf_id = f"sk-{slug}"
+
+            try:
+                md_text = skill_md.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+
+            files_map: Dict[str, str] = {"SKILL.md": md_text}
+            sdir = skill_md.parent
+            if sdir.is_dir() and sdir.name != "commands":
+                # Attach lightweight text/reference files from the skill folder (up to 8 files, <= 64KB each)
+                added = 0
+                for sub_fp in sorted(sdir.rglob("*")):
+                    if added >= 8:
+                        break
+                    if not sub_fp.is_file() or sub_fp.name == "SKILL.md" or sub_fp.name.startswith("."):
+                        continue
+                    if sub_fp.suffix.lower() not in text_exts:
+                        continue
+                    try:
+                        if sub_fp.stat().st_size > 64 * 1024:
+                            continue
+                        rel_p = str(sub_fp.relative_to(sdir)).replace("\\", "/")
+                        files_map[rel_p] = sub_fp.read_text(encoding="utf-8", errors="replace")
+                        added += 1
+                    except OSError:
+                        pass
+
+            provider_label = "Claude" if "claude" in sk["provider"] else "Antigravity"
+            payload = {
+                "id": lf_id,
+                "name": sk["name"],
+                "shared": True,
+                "description": f"[{provider_label}] {sk.get('description') or sk['name']}"[:240],
+                "content": md_text,
+                "files": files_map,
+            }
+            try:
+                client.upsert_skill(payload)
+                synced_names.append(sk["name"])
+            except Exception:
+                pass
+
+        return synced_names
 
     def build_skills_prompt_and_dirs(self, selected_skill_ids: Optional[List[str]] = None) -> Tuple[str, List[str]]:
         """Build prompt guidance + `--add-dir` paths for active user/selected skills."""
@@ -499,15 +672,14 @@ class SkillSyncManager:
         if selected_skill_ids:
             chosen = [s for s in all_skills if s["id"] in selected_skill_ids or s["name"] in selected_skill_ids]
         else:
-            # Default: automatically include all non-builtin user & plugin skills!
-            chosen = [s for s in all_skills if not s.get("isBuiltin")]
+            chosen = [s for s in all_skills if s.get("syncToAgents")]
 
         if not chosen:
             return "", []
 
         lines = [
             "=== KỸ NĂNG CHUYÊN MÔN ĐÃ CÀI ĐẶT (INSTALLED AI SKILLS — CLAUDE & ANTIGRAVITY) ===",
-            "Nếu tác vụ liên quan đến bất kỳ Skill nào dưới đây, hãy dùng công cụ Read đọc file `SKILL.md` tương ứng và tuân thủ hướng dẫn của Skill đó:",
+            "Nếu tác vụ liên quan đến bất kỳ Skill nào dưới đây, BẮT BUỘC dùng công cụ Read đọc file `SKILL.md` tương ứng và tuân thủ đầy đủ quy tắc của Skill đó:",
         ]
         dirs: List[str] = []
         for s in chosen[:25]:

@@ -86,7 +86,12 @@ class AutopilotHTTPHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/skills":
-                self._send_json(HTTPStatus.OK, self.engine.skills_mgr.sync_cross_os_skills())
+                self._send_json(
+                    HTTPStatus.OK,
+                    self.engine.skills_mgr.sync_cross_os_skills(
+                        pull_cloud=False, loopforge_client=self.engine.client
+                    ),
+                )
                 return
 
             if path == "/api/delivery/settings":
@@ -156,7 +161,13 @@ class AutopilotHTTPHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/skills/sync":
-                self._send_json(HTTPStatus.OK, self.engine.skills_mgr.sync_cross_os_skills())
+                pull_cloud = bool(body.get("pullCloud", True))
+                self._send_json(
+                    HTTPStatus.OK,
+                    self.engine.skills_mgr.sync_cross_os_skills(
+                        pull_cloud=pull_cloud, loopforge_client=self.engine.client
+                    ),
+                )
                 return
 
             if path == "/api/fs/inspect":
